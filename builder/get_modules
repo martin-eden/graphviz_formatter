@@ -1,2 +1,59 @@
 #!/usr/local/bin/lua
 
+-- Load modules, get list of all required Lua files, copy them
+
+--[[
+  Author: Martin Eden
+  Last mod.: 2026-11-28
+]]
+
+--[[
+  How to use
+
+  * Include root modules in <ModulesList>
+
+  * Do one of
+
+    * Copy this file to root Lua source directory
+
+    * Call this file from Lua source directory:
+
+        $ lua ../builder/deploy.lua
+
+  Make sure that main Lua file executes without errors when
+  loaded as module. If needed, make changes to it to behave so.
+]]
+
+--
+local module_names = { 'reformat_graphviz' }
+--
+package.path = package.path .. ';../../../?.lua'
+--
+local modules, deps
+do
+  arg[1] = '../samples/input.dot'
+  arg[2] = '../samples/output.dot'
+  arg[3] = '30'
+  local observe_modules = require('workshop.system.observe_modules')
+  modules, deps = observe_modules(module_names)
+end
+--
+require('workshop.base')
+
+local filelist
+do
+  local add_to = request('!.concepts.list.add_item')
+  filelist = { }
+  for _, module_rec in ipairs(modules) do
+    add_to(filelist, module_rec[2])
+  end
+end
+
+local deploy = request('!.mechs.deploy')
+
+deploy(filelist)
+
+--[[
+  202?
+  2026 # # # # #
+]]
