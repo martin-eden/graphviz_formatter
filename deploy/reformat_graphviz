@@ -1,0 +1,7 @@
+#!/usr/bin/env lua
+package.preload['reformat_graphviz'] =
+  function(...)
+    do
+    end
+  end
+return require('reformat_graphviz')

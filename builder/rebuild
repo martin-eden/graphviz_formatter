@@ -1,0 +1,33 @@
+#!/bin/sh
+
+# Get modules, combine, reformat, make executable
+
+#
+# Author: Martin Eden
+# Last mod.: 2026-12-02
+#
+
+set -e -u
+
+add_shebang() {
+  file=$1
+  tool=$2
+  tmp=/tmp/shebanged
+
+  { printf '#!/usr/bin/env %s\n' $tool; cat $file; } > $tmp
+  mv $tmp $file
+}
+
+src_dir=src/
+output_dir=deploy/
+output_name=reformat_graphviz
+
+workfile=../$output_dir/$output_name
+
+./get_modules
+./combine ../$src_dir reformat_graphviz $workfile
+./reformat $workfile $workfile
+add_shebang $workfile lua
+chmod +x $workfile
+
+# 2026-12-02

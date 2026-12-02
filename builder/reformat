@@ -1,0 +1,4445 @@
+#!/usr/local/bin/lua
+
+package.preload['reformat'] =
+  function(...)
+    require('workshop.base')
+    local usage_text =
+      [[
+Reformat Lua 5.5 code.
+
+Usage:   f_in   f_out
+       ┬      ┬       ┬
+       │      │       │
+       └── [options] ─┘
+
+<options>:
+
+  --indent=<str>        Use given string as indent chunk.
+  --right-margin=<int>  Right margin.
+
+-- Martin, 2026-11
+]]
+    local input_file_name
+    local output_file_name
+    local indent_chunk
+    local right_margin
+    do
+      local parse_command_line =
+        request('!.mechs.parse_command_line')
+      local default_indent_chunk = '  '
+      local default_right_margin = 72
+      local args = parse_command_line(_G.arg)
+      input_file_name = args[1]
+      output_file_name = args[2]
+      indent_chunk = args['indent'] or default_indent_chunk
+      right_margin =
+        tonumber(args['right-margin']) or default_right_margin
+      if
+        not (
+          input_file_name and
+          output_file_name and
+          indent_chunk and
+          right_margin
+        )
+      then
+        print(usage_text)
+        return
+      end
+    end
+    local file_to_str = request('!.convert.file_to_str')
+    local str_format = string.format
+    local reformat = request('!.lua.reformat_code')
+    local file_from_str = request('!.convert.file_from_str')
+    print('( Lua code reformatter')
+    local input_code_str = file_to_str(input_file_name)
+    print(str_format('  Read code from "%s".', input_file_name))
+    local options =
+      { indent_chunk = indent_chunk, right_margin = right_margin }
+    file_from_str(
+      output_file_name, reformat(input_code_str, options)
+    )
+    print(str_format('  Wrote code to "%s".', output_file_name))
+    print(')')
+  end
+package.preload['workshop.base'] =
+  function(...)
+    local split_name
+    local base_prefix
+    local request
+    local stack_init
+    local stack_add
+    local stack_remove
+    do
+      local str_match = string.match
+      local str_find = string.find
+      local str_sub = string.sub
+      local tbl_pack = table.pack
+      local tbl_unpack = table.unpack
+      local require = require
+      local empty = ''
+      local stack_get
+      do
+        local names
+        local depth
+        stack_init =
+          function()
+            names = { }
+            depth = 1
+          end
+        stack_get =
+          function()
+            return names[depth]
+          end
+        stack_add =
+          function(prefix, name)
+            depth = depth + 1
+            names[depth] = { prefix = prefix, name = name }
+          end
+        stack_remove =
+          function()
+            depth = depth - 1
+          end
+      end
+      local get_caller_prefix =
+        function()
+          local name_rec = stack_get()
+          if not name_rec then
+            return empty
+          end
+          return name_rec.prefix
+        end
+      do
+        local prefix_name_capture = '^(.+%.)([^%.]+)$'
+        split_name =
+          function(qualified_name)
+            local prefix, name =
+              str_match(qualified_name, prefix_name_capture)
+            if not prefix then
+              prefix = empty
+              if str_find(qualified_name, '%.') then
+                name = empty
+              else
+                name = qualified_name
+              end
+            end
+            return prefix, name
+          end
+      end
+      local apply_rel_prefix
+      do
+        local uplevel_capture = '(.+%.)[^%.]-%.$'
+        apply_rel_prefix =
+          function(base_prefix, rel_prefix)
+            while (str_sub(rel_prefix, 1, 2) == '^.') do
+              if (base_prefix == empty) then
+                error("Link is outside of caller's prefix.")
+              end
+              base_prefix =
+                str_match(base_prefix, uplevel_capture) or empty
+              rel_prefix = str_sub(rel_prefix, 3)
+            end
+            return base_prefix .. rel_prefix
+          end
+      end
+      local get_require_name =
+        function(qualified_name)
+          local caller_prefix
+          local is_absolute_name =
+            (str_sub(qualified_name, 1, 2) == '!.')
+          if is_absolute_name then
+            qualified_name = str_sub(qualified_name, 3)
+            caller_prefix = base_prefix
+          else
+            caller_prefix = get_caller_prefix()
+          end
+          local prefix, name = split_name(qualified_name)
+          prefix = apply_rel_prefix(caller_prefix, prefix)
+          return prefix .. name
+        end
+      request =
+        function(qualified_name)
+          local require_name = get_require_name(qualified_name)
+          stack_add(split_name(require_name))
+          local results = tbl_pack(require(require_name))
+          stack_remove()
+          return tbl_unpack(results)
+        end
+    end
+    do
+      local our_require_name = (...)
+      base_prefix = split_name(our_require_name)
+      _G['request'] = request
+      stack_init()
+      stack_add(empty, our_require_name)
+      request('!.system.install_is_functions')()
+      request('!.system.install_assert_functions')()
+      _G['new'] = request('!.table.new')
+      stack_remove()
+    end
+  end
+package.preload['workshop.concepts.indent'] =
+  function(...)
+    local get_indent_level =
+      function(me)
+        return me[2]:get_value()
+      end
+    local set_indent_level =
+      function(me, level)
+        me[2]:set_value(level)
+      end
+    local to_string
+    do
+      local str_rep = string.rep
+      to_string =
+        function(me)
+          return str_rep(me[1], me[2]:get_value())
+        end
+    end
+    local inc =
+      function(me)
+        set_indent_level(me, get_indent_level(me) + 1)
+      end
+    local dec =
+      function(me)
+        set_indent_level(me, get_indent_level(me) - 1)
+      end
+    local interface
+    local create
+    do
+      local range_point_class = request('!.concepts.range_point')
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(indent_chunk, min_indent, max_indent)
+          local range_point =
+            range_point_class.create(min_indent, max_indent)
+          local me = { indent_chunk, range_point }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        get_indent_level = get_indent_level,
+        set_indent_level = set_indent_level,
+        to_string = to_string,
+        inc = inc,
+        dec = dec,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.range_point'] =
+  function(...)
+    local get_min_value =
+      function(me)
+        return me[1]
+      end
+    local get_max_value =
+      function(me)
+        return me[2]
+      end
+    local get_value
+    local set_value
+    do
+      local constrain = request('!.number.constrain')
+      get_value =
+        function(me)
+          return constrain(me[3], me[1], me[2])
+        end
+      set_value =
+        function(me, value)
+          me[3] = constrain(value, me[1], me[2])
+        end
+    end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(min_value, max_value)
+          local me = { min_value, max_value, min_value }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        get_min_value = get_min_value,
+        get_max_value = get_max_value,
+        get_value = get_value,
+        set_value = set_value,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.shell_command'] =
+  function(...)
+    local to_string
+    do
+      local quote = request('!.concepts.shell.quote')
+      local add_to_list = request('!.concepts.list.add_item')
+      local glue_words = request('!.concepts.words.to_string')
+      to_string =
+        function(me)
+          local words = { }
+          for _, token in ipairs(me) do
+            add_to_list(words, quote(token))
+          end
+          return glue_words(words)
+        end
+    end
+    local execute
+    do
+      local execute_shell_command =
+        request('!.concepts.shell.execute')
+      execute =
+        function(me)
+          return execute_shell_command(to_string(me))
+        end
+    end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(me)
+          assert_table(me)
+          for _, token in ipairs(me) do
+            assert_string(token)
+          end
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      { create = create, to_string = to_string, execute = execute }
+    return interface
+  end
+package.preload['workshop.concepts.text_block'] =
+  function(...)
+    local newline = request('!.concepts.ascii.chars').newline
+    local flush
+    do
+      local rtrim = request('!.string.trim_tail')
+      local str_rep = string.rep
+      flush =
+        function(me)
+          me[5]:write(rtrim(me[1]))
+          me[5]:write(str_rep(newline, me[2]))
+          me[1] = ''
+          me[2] = 0
+        end
+    end
+    local add_to_textline
+    do
+      local utf8_len = utf8.len
+      local str_len = string.len
+      local max = math.max
+      add_to_textline =
+        function(me, str)
+          if (str == '') then
+            return
+          end
+          if (me[1] == '') then
+            me[1] = me[3]:to_string()
+          end
+          me[1] = me[1] .. str
+          local len = utf8_len(me[1]) or str_len(me[1])
+          me[4] = max(me[4], len)
+        end
+    end
+    local add_to_curline =
+      function(me, str)
+        if (str == '') then
+          return
+        end
+        if (me[2] > 0) then
+          flush(me)
+        end
+        add_to_textline(me, str)
+      end
+    local newline =
+      function(me)
+        me[2] = me[2] + 1
+      end
+    local on_clean_line =
+      function(me)
+        return (me[1] == '') or (me[2] > 0)
+      end
+    local request_clean_line =
+      function(me)
+        if not on_clean_line(me) then
+          newline(me)
+        end
+      end
+    local request_empty_line =
+      function(me)
+        request_clean_line(me)
+        if (me[2] == 1) then
+          newline(me)
+        end
+      end
+    local inc_indent =
+      function(me)
+        me[3]:inc()
+      end
+    local dec_indent =
+      function(me)
+        me[3]:dec()
+      end
+    local get_text =
+      function(me)
+        flush(me)
+        return me[5]:get_string()
+      end
+    local get_width =
+      function(me)
+        return me[4]
+      end
+    local string_output_class =
+      request('!.concepts.streams.output.string')
+    local seed
+    do
+      local utf8_len = utf8.len
+      seed =
+        function(me)
+          local another_me =
+            {
+              [1] = me[1],
+              [2] = me[2],
+              [3] = new(me[3]),
+              [4] = 0,
+              [5] = string_output_class.create(),
+            }
+          setmetatable(another_me, getmetatable(me))
+          return another_me
+        end
+    end
+    local graft
+    do
+      local max = math.max
+      graft =
+        function(me, another_me)
+          me[1] = another_me[1]
+          me[2] = another_me[2]
+          me[4] = max(me[4], another_me[4])
+          me[5]:write(another_me[5]:get_string())
+        end
+    end
+    local interface
+    local create
+    do
+      local indent = request('!.concepts.indent')
+      local min_indent = 0
+      local max_indent = 100
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(indent_chunk)
+          assert_string(indent_chunk)
+          local me =
+            {
+              [1] = '',
+              [2] = 0,
+              [3] =
+                indent.create(indent_chunk, min_indent, max_indent),
+              [4] = 0,
+              [5] = string_output_class.create(),
+            }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        add_to_textline = add_to_textline,
+        add_to_curline = add_to_curline,
+        newline = newline,
+        on_clean_line = on_clean_line,
+        request_clean_line = request_clean_line,
+        request_empty_line = request_empty_line,
+        inc_indent = inc_indent,
+        dec_indent = dec_indent,
+        get_text = get_text,
+        get_width = get_width,
+        seed = seed,
+        graft = graft,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.ascii.chars'] =
+  function(...)
+    local codes = request('codes')
+    local str_char = string.char
+    chars = { }
+    for name, code in pairs(codes) do
+      chars[name] = str_char(code)
+    end
+    return chars
+  end
+package.preload['workshop.concepts.ascii.codes'] =
+  function(...)
+    return
+      {
+        bell = 7,
+        backspace = 8,
+        tab = 9,
+        newline = 10,
+        vertical_tab = 11,
+        form_feed = 12,
+        carriage_return = 13,
+        space = 32,
+        delete = 127,
+        plus = 43,
+        minus = 45,
+        asterisk = 42,
+        slash = 47,
+        less_than = 60,
+        equals = 61,
+        greater_than = 62,
+        dot = 46,
+        comma = 44,
+        colon = 58,
+        semicolon = 59,
+        single_quote = 39,
+        double_quote = 34,
+        backtick = 96,
+        backslash = 92,
+        number_sign = 35,
+        question_mark = 63,
+        bang = 33,
+        percent = 37,
+        ampersand = 38,
+        dollar_sign = 36,
+        at_sign = 64,
+        caret = 94,
+        underscore = 95,
+        pipe = 124,
+        tilde = 126,
+        opening_paren = 40,
+        closing_paren = 41,
+        opening_bracket = 91,
+        closing_bracket = 93,
+        opening_brace = 123,
+        closing_brace = 125,
+      }
+  end
+package.preload['workshop.concepts.list.add_item'] =
+  function(...)
+    local tbl_insert = table.insert
+    return
+      function(OurList, item)
+        tbl_insert(OurList, item)
+      end
+  end
+package.preload['workshop.concepts.list.add_list'] =
+  function(...)
+    local tbl_move = table.move
+    return
+      function(OurList, AnotherList)
+        assert(OurList ~= AnotherList)
+        tbl_move(
+          AnotherList, 1, #AnotherList, #OurList + 1, OurList
+        )
+      end
+  end
+package.preload['workshop.concepts.list.select_seg'] =
+  function(...)
+    local is_natural = request('!.number.is_natural')
+    local tbl_move = table.move
+    return
+      function(list, start_idx, len)
+        assert(is_natural(start_idx))
+        assert(is_natural(len))
+        local stop_idx = start_idx + len - 1
+        local result = { }
+        tbl_move(list, start_idx, stop_idx, 1, result)
+        return result
+      end
+  end
+package.preload['workshop.concepts.list.to_string'] =
+  function(...)
+    local tbl_concat = table.concat
+    return
+      function(List, separator_str)
+        assert_table(List)
+        separator_str = separator_str or ''
+        assert_string(separator_str)
+        return tbl_concat(List, separator_str)
+      end
+  end
+package.preload['workshop.concepts.lua.keywords'] =
+  function(...)
+    return
+      {
+        'nil',
+        'true',
+        'false',
+        'not',
+        'and',
+        'or',
+        'local',
+        'global',
+        'do',
+        'end',
+        'goto',
+        'if',
+        'then',
+        'elseif',
+        'else',
+        'while',
+        'repeat',
+        'until',
+        'for',
+        'in',
+        'break',
+        'function',
+        'return',
+      }
+  end
+package.preload['workshop.concepts.lua.keywords_map'] =
+  function(...)
+    local keywords = request('keywords')
+    local map_values = request('!.table.map_values')
+    return map_values(keywords)
+  end
+package.preload['workshop.concepts.lua.number_type_names'] =
+  function(...)
+    return { 'integer', 'float' }
+  end
+package.preload['workshop.concepts.lua.run_formatter'] =
+  function(...)
+    local formatter_class = request('formatter.interface')
+    return
+      function(ast, options)
+        local formatter = formatter_class.create(options)
+        formatter:process_node(ast)
+        return formatter[1]:get_text()
+      end
+  end
+package.preload['workshop.concepts.lua.syntax'] =
+  function(...)
+    local link = request('!.mechs.processor.link')
+    local optimize = request('!.mechs.processor.optimize')
+    local expression = request('syntax.expression')
+    local statements = request('syntax.statements')
+    local producers, consumers = { }, { }
+    link(expression, producers, consumers)
+    link(statements, producers, consumers)
+    assert(not next(consumers))
+    optimize(statements)
+    return statements
+  end
+package.preload['workshop.concepts.lua.tokens_accessor'] =
+  function(...)
+    local is_name =
+      function(me)
+        return me:match_type('name')
+      end
+    local is_string =
+      function(me)
+        return me:match_type('string')
+      end
+    local is_number =
+      function(me)
+        return me:match_type('number')
+      end
+    local interface
+    local create
+    do
+      local typed_strings_class =
+        request('!.concepts.streams.seekable.input.typed_strings')
+      local merge = request('!.table.merge')
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(tokens)
+          local me = typed_strings_class.create(tokens)
+          local base_interface = getmetatable(me).__index
+          merge(interface, base_interface)
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        is_name = is_name,
+        is_string = is_string,
+        is_number = is_number,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.lua.tokens_syntax'] =
+  function(...)
+    local delim = request('tokens_syntax.delim')
+    local string = request('tokens_syntax.string')
+    local number = request('tokens_syntax.number')
+    local name = request('tokens_syntax.name')
+    local syntel = request('tokens_syntax.syntel')
+    local handy = request('!.mechs.processor.handy')
+    local opt_rep = handy.opt_rep
+    local cho = handy.cho
+    return
+      {
+        delim,
+        opt_rep(
+          cho(
+            { name = 'string', string },
+            { name = 'number', number },
+            { name = 'name', name },
+            { name = 'syntel', syntel }
+          ),
+          delim
+        ),
+      }
+  end
+package.preload['workshop.concepts.lua.transform_ast'] =
+  function(...)
+    local align_nodes = request('ast_transformer.align_nodes')
+    local restruc_nodes = request('ast_transformer.restruc_nodes')
+    local handlers = request('ast_transformer.handlers.interface')
+    return
+      function(syntax_tree)
+        for subnode_index in ipairs(syntax_tree) do
+          align_nodes(syntax_tree, subnode_index)
+        end
+        restruc_nodes(syntax_tree, handlers)
+        return syntax_tree
+      end
+  end
+package.preload['workshop.concepts.lua.type_names'] =
+  function(...)
+    return
+      {
+        'nil',
+        'boolean',
+        'number',
+        'string',
+        'function',
+        'thread',
+        'userdata',
+        'table',
+      }
+  end
+package.preload['workshop.concepts.lua.ast_transformer.align_nodes'] =
+  function(...)
+    local align_nodes
+    align_nodes =
+      function(parent, index)
+        local node = parent[index]
+        if not is_table(node) then
+          return
+        end
+        for subnode_index in ipairs(node) do
+          align_nodes(node, subnode_index)
+        end
+        if (#node == 1) and is_string(node[1]) then
+          node.value = node[1]
+          node[1] = nil
+        end
+        if (node.type == 'assign_or_call') then
+          if (node[1].type == 'function_call') then
+            node = node[1]
+          else
+            node.type = 'assignment'
+          end
+        elseif (node.type == 'var_or_call') then
+          if (node[#node].type == 'func_args') then
+            node.type = 'function_call'
+          else
+            node.type = 'var_ref'
+          end
+        elseif (node.type == 'local_statement') then
+          if (node[1].type == 'named_function') then
+            node[1].type = 'local_named_function'
+          else
+            node[1].type = 'local_assignment'
+          end
+          node = node[1]
+        end
+        parent[index] = node
+      end
+    return align_nodes
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.restruc_nodes'
+] =
+  function(...)
+    return
+      function(node, handlers)
+        local restruc_nodes
+        restruc_nodes =
+          function(node)
+            for _, subnode in ipairs(node) do
+              restruc_nodes(subnode)
+            end
+            local handler = handlers[node.type]
+            if handler then
+              handler(node)
+            end
+          end
+        restruc_nodes(node)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.handlers.assignment'
+] =
+  function(...)
+    local add_to_list = request('!.concepts.list.add_item')
+    local replace = request('!.table.replace')
+    return
+      function(node)
+        local dest_list = { type = 'ref_list' }
+        for i = 1, (#node - 1) do
+          add_to_list(dest_list, node[i])
+        end
+        local result =
+          { type = 'assignment', dest_list, node[#node] }
+        replace(node, result)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.handlers.expression'
+] =
+  function(...)
+    local replace = request('!.table.replace')
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(node)
+        local result = { }
+        local i = 1
+        local num_items = #node
+        local term = { }
+        local un_ops = { }
+        while (i <= num_items) and (node[i].type == 'un_op') do
+          add_to_list(un_ops, node[i].value)
+          i = i + 1
+        end
+        term[1] = un_ops
+        term[2] = node[i]
+        node[i] = nil
+        i = i + 1
+        if (i < num_items) and (node[i].type == 'bin_op') then
+          term[3] = node[i].value
+          i = i + 1
+        end
+        add_to_list(result, term)
+        if (i == num_items) then
+          local last_node = node[i]
+          if (last_node.type == 'expression') then
+            for _, last_node_item in ipairs(last_node) do
+              add_to_list(result, last_node_item)
+            end
+          end
+        end
+        result.type = node.type
+        replace(node, result)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.handlers.function_call'
+] =
+  function(...)
+    local add_to_list = request('!.concepts.list.add_item')
+    local replace = request('!.table.replace')
+    return
+      function(node)
+        local result
+        local name_part
+        local seek_pos = 0
+        while true do
+          if (seek_pos < #node) then
+            name_part = { result }
+            seek_pos = seek_pos + 1
+          else
+            break
+          end
+          name_part.type = 'name_parts'
+          while (node[seek_pos].type ~= 'func_args') do
+            add_to_list(name_part, node[seek_pos])
+            seek_pos = seek_pos + 1
+          end
+          result =
+            { type = 'function_call', name_part, node[seek_pos] }
+        end
+        replace(node, result)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.handlers.interface'
+] =
+  function(...)
+    return
+      {
+        ['assignment'] = request('assignment'),
+        ['expression'] = request('expression'),
+        ['function_call'] = request('function_call'),
+        ['var_ref'] = request('var_ref'),
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.ast_transformer.handlers.var_ref'
+] =
+  function(...)
+    local add_to_list = request('!.concepts.list.add_item')
+    local replace = request('!.table.replace')
+    return
+      function(node)
+        local result
+        local name_parts
+        local seek_pos = 0
+        while true do
+          if (seek_pos < #node) then
+            name_parts = { result }
+            seek_pos = seek_pos + 1
+          else
+            break
+          end
+          while
+            (seek_pos <= #node) and
+            (node[seek_pos].type ~= 'func_args')
+          do
+            add_to_list(name_parts, node[seek_pos])
+            seek_pos = seek_pos + 1
+          end
+          name_parts.type = 'name_parts'
+          local args = node[seek_pos]
+          result = { name_parts, args }
+          if args then
+            result.type = 'function_call'
+          else
+            result.type = 'var_ref'
+          end
+        end
+        replace(node, result)
+      end
+  end
+package.preload['workshop.concepts.lua.formatter.interface'] =
+  function(...)
+    local interface
+    local create
+    do
+      local default_right_margin = 72
+      local default_indent_chunk = '  '
+      local text_block = request('!.concepts.text_block')
+      local state_keeper_class = request('state_keeper')
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(options)
+          local options = options or { }
+          local printer
+          do
+            local indent_chunk =
+              options.indent_chunk or default_indent_chunk
+            printer = text_block.create(indent_chunk)
+          end
+          local right_margin =
+            options.right_margin or default_right_margin
+          local state_keeper = state_keeper_class.create()
+          local me = { printer, right_margin, state_keeper }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        handlers = request('handlers.interface'),
+        process_list = request('process_list'),
+        process_node = request('process_node'),
+        process_block_oneline = request('process_block_oneline'),
+        process_block_multiline = request('process_block_multiline'),
+        process_block = request('process_block'),
+        represent = request('represent'),
+        variate = request('variate'),
+        process_list_variative = request('process_list_variative'),
+      }
+    return interface
+  end
+package.preload['workshop.concepts.lua.formatter.process_block'] =
+  function(...)
+    return
+      function(me, node, handler)
+        local result
+        me[1]:inc_indent()
+        if handler then
+          result = handler(me, node)
+        else
+          result = me:process_node(node)
+        end
+        me[1]:dec_indent()
+        return result
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.process_block_multiline'
+] =
+  function(...)
+    return
+      function(me, prefix, node, postfix, opt_handler)
+        local printer = me[1]
+        if prefix then
+          printer:add_to_curline(prefix)
+        end
+        printer:request_clean_line()
+        local result = me:process_block(node, opt_handler)
+        printer:request_clean_line()
+        if postfix then
+          printer:add_to_curline(postfix)
+        end
+        return result
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.process_block_oneline'
+] =
+  function(...)
+    return
+      function(me, prefix, node, postfix, opt_handler)
+        local printer = me[1]
+        if prefix then
+          printer:add_to_curline(prefix)
+        end
+        local result = me:process_block(node, opt_handler)
+        if postfix then
+          printer:add_to_curline(postfix)
+        end
+        return result
+      end
+  end
+package.preload['workshop.concepts.lua.formatter.process_list'] =
+  function(...)
+    local apply_delimiter =
+      function(me, delimiter)
+        if delimiter then
+          if is_function(delimiter) then
+            delimiter(me)
+          else
+            me[1]:add_to_curline(delimiter)
+          end
+        end
+      end
+    return
+      function(me, node, delimiter, apply_tail_delimiter)
+        if (#node > 0) then
+          for i = 1, (#node - 1) do
+            if not me:process_node(node[i]) then
+              return
+            end
+            apply_delimiter(me, delimiter)
+          end
+          if not me:process_node(node[#node]) then
+            return
+          end
+          if apply_tail_delimiter then
+            apply_delimiter(me, delimiter)
+          end
+        end
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.process_list_variative'
+] =
+  function(...)
+    return
+      function(
+        me,
+        node,
+        oneline_delimiter,
+        multiline_delimiter,
+        apply_tail_delimiter
+      )
+        if (#node == 0) then
+          return
+        end
+        local oneliner =
+          function(me, node)
+            return
+              me:process_list(
+                node, oneline_delimiter, apply_tail_delimiter
+              )
+          end
+        local multiliner =
+          function(me, node)
+            return
+              me:process_list(
+                node, multiline_delimiter, apply_tail_delimiter
+              )
+          end
+        return me:variate(node, oneliner, multiliner)
+      end
+  end
+package.preload['workshop.concepts.lua.formatter.process_node'] =
+  function(...)
+    return
+      function(me, node)
+        if not node then
+          return true
+        end
+        local node_type = node.type
+        if not node_type then
+          return true
+        end
+        local handler = me.handlers[node_type]
+        if is_function(handler) then
+          return handler(me, node)
+        else
+          local node_value = node.value
+          me[1]:add_to_curline(node_value)
+          return true
+        end
+      end
+  end
+package.preload['workshop.concepts.lua.formatter.represent'] =
+  function(...)
+    return
+      function(me, represent, node)
+        local original_printer = me[1]
+        local trial_printer = original_printer:seed()
+        me[1] = trial_printer
+        local has_failed = not represent(me, node)
+        me[1] = original_printer
+        return trial_printer, has_failed
+      end
+  end
+package.preload['workshop.concepts.lua.formatter.state_keeper'] =
+  function(...)
+    local next_level =
+      function(me)
+        me[1] = me[1] + 1
+      end
+    local prev_level =
+      function(me)
+        me[1] = me[1] - 1
+      end
+    local get_state =
+      function(me)
+        return me[2][me[1]]
+      end
+    local set_next_state =
+      function(me, State)
+        me[2][me[1] + 1] = State
+      end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function()
+          local me = { 0, { } }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        next_level = next_level,
+        prev_level = prev_level,
+        get_state = get_state,
+        set_next_state = set_next_state,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.lua.formatter.variate'] =
+  function(...)
+    local default_state =
+      { is_multiline_allowed = true, is_last_hope = true }
+    return
+      function(me, node, oneliner, multiliner)
+        local printer = me[1]
+        local margin = me[2]
+        local state_keeper = me[3]
+        state_keeper:next_level()
+        local our_state = state_keeper:get_state() or default_state
+        local is_multiline_allowed = our_state.is_multiline_allowed
+        local is_last_hope = our_state.is_last_hope
+        local last_hope_handler
+        if multiliner and is_multiline_allowed then
+          last_hope_handler = multiliner
+        else
+          last_hope_handler = oneliner
+        end
+        local do_represent =
+          function(representer, is_multiline)
+            local representer_is_last_hope =
+              is_last_hope and (representer == last_hope_handler)
+            state_keeper:set_next_state(
+              {
+                is_multiline_allowed = is_multiline,
+                is_last_hope = representer_is_last_hope,
+              }
+            )
+            local trial, has_failed =
+              me:represent(representer, node)
+            if
+              representer_is_last_hope or
+              (not has_failed and (trial:get_width() <= margin))
+            then
+              return trial
+            end
+          end
+        local final
+        if oneliner then
+          final = do_represent(oneliner, false)
+        end
+        if not final and multiliner and is_multiline_allowed then
+          final = do_represent(multiliner, true)
+        end
+        if final then
+          printer:graft(final)
+        end
+        state_keeper:prev_level()
+        return not is_nil(final)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expression'
+] =
+  function(...)
+    local represent_operand_oneline =
+      function(me, node)
+        local printer = me[1]
+        local cur_un_op, prev_un_op
+        for _, cur_un_op in ipairs(node[1]) do
+          if (prev_un_op == '-') and (cur_un_op == '-') then
+            printer:add_to_curline(' -')
+          elseif (cur_un_op == 'not') then
+            printer:add_to_curline('not ')
+          else
+            printer:add_to_curline(cur_un_op)
+          end
+          prev_un_op = cur_un_op
+        end
+        if not me:process_node(node[2]) then
+          return
+        end
+        if node[3] then
+          printer:add_to_curline(' ' .. node[3] .. ' ')
+        end
+        return true
+      end
+    local oneliner =
+      function(me, node)
+        for _, Term in ipairs(node) do
+          if not represent_operand_oneline(me, Term) then
+            return
+          end
+        end
+        return true
+      end
+    local represent_operand_multiline
+    do
+      local line_wrap_op
+      do
+        local map_values = request('!.table.map_values')
+        line_wrap_op =
+          map_values(
+            { 'and', 'or', '+', '-', '*', '/', '//', '..' }
+          )
+      end
+      represent_operand_multiline =
+        function(me, node)
+          if not represent_operand_oneline(me, node) then
+            return
+          end
+          if line_wrap_op[node[3]] then
+            me[1]:request_clean_line()
+          end
+          return true
+        end
+    end
+    local multiliner =
+      function(me, node)
+        me[1]:request_clean_line()
+        for _, term in ipairs(node) do
+          if not represent_operand_multiline(me, term) then
+            return
+          end
+        end
+        return true
+      end
+    return
+      function(me, node)
+        return me:variate(node, oneliner, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.interface'
+] =
+  function(...)
+    return
+      {
+        ['expression'] = request('expression'),
+        ['function_call'] = request('expressions.function_call'),
+        ['var_ref'] = request('expressions.var_ref'),
+        ['string'] = request('expressions.string'),
+        ['table'] = request('expressions.table'),
+        ['type_function'] = request('expressions.type_function'),
+        ['statements'] = request('statements'),
+        ['assignment'] = request('statements.assignment'),
+        ['break_statement'] = request('statements.break_statement'),
+        ['global_statement'] =
+          request('statements.global_statement'),
+        ['goto_statement'] = request('statements.goto_statement'),
+        ['label_statement'] = request('statements.label_statement'),
+        ['local_assignment'] =
+          request('statements.local_assignment'),
+        ['return_statement'] =
+          request('statements.return_statement'),
+        ['do_block'] = request('statements.blocks.do_block'),
+        ['generic_for_block'] =
+          request('statements.blocks.generic_for_block'),
+        ['if_block'] = request('statements.blocks.if_block'),
+        ['local_named_function'] =
+          request('statements.blocks.local_named_function'),
+        ['named_function'] =
+          request('statements.blocks.named_function'),
+        ['numeric_for_block'] =
+          request('statements.blocks.numeric_for_block'),
+        ['repeat_block'] = request('statements.blocks.repeat_block'),
+        ['while_block'] = request('statements.blocks.while_block'),
+        ['attr_name'] = request('wrappers.attr_name'),
+        ['attr_names'] = request('wrappers.expr_list'),
+        ['attr_name_list'] = request('wrappers.attr_name_list'),
+        ['attribute'] = request('wrappers.attribute'),
+        ['bracket_expr'] = request('wrappers.bracket_expr'),
+        ['colon_name'] = request('wrappers.colon_name'),
+        ['dot_name'] = request('wrappers.dot_name'),
+        ['dot_list'] = request('wrappers.dot_list'),
+        ['expr_list'] = request('wrappers.expr_list'),
+        ['func_args'] = request('wrappers.function_params'),
+        ['function_params'] = request('wrappers.function_params'),
+        ['global_all'] = request('wrappers.global_all'),
+        ['name_list'] = request('wrappers.expr_list'),
+        ['name_parts'] = request('wrappers.name_parts'),
+        ['named_vararg'] = request('wrappers.named_vararg'),
+        ['par_expr'] = request('wrappers.par_expr'),
+        ['ref_list'] = request('wrappers.expr_list'),
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements'
+] =
+  function(...)
+    local multiliner =
+      function(me, node)
+        for _, subnode in ipairs(node) do
+          if (subnode.type ~= 'empty_statement') then
+            me[1]:request_clean_line()
+          end
+          if not me:process_node(subnode) then
+            return
+          end
+        end
+        return true
+      end
+    return
+      function(me, node)
+        return me:variate(node, nil, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expressions.function_call'
+] =
+  function(...)
+    return
+      function(me, node)
+        return me:process_node(node[1]) and me:process_node(node[2])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expressions.string'
+] =
+  function(...)
+    local str_sub = string.sub
+    return
+      function(me, node)
+        local printer = me[1]
+        if not printer:on_clean_line() then
+          local text_line = printer[1]
+          if
+            (str_sub(text_line, -1) == '[') and
+            (str_sub(node.value, 1, 1) == '[')
+          then
+            printer:add_to_curline(' ')
+          end
+        end
+        printer:add_to_curline(node.value)
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expressions.table'
+] =
+  function(...)
+    local get_key_val =
+      function(rec)
+        if (#rec == 2) then
+          return rec[1], rec[2]
+        elseif (#rec == 1) then
+          return nil, rec[1]
+        end
+      end
+    return
+      function(me, node)
+        local oneliner =
+          function(me, node)
+            local printer = me[1]
+            printer:add_to_curline('{ ')
+            for idx, key_val in ipairs(node) do
+              local key, value = get_key_val(key_val)
+              if (idx > 1) then
+                printer:add_to_curline(', ')
+              end
+              if key then
+                if not me:process_node(key) then
+                  return
+                end
+                printer:add_to_curline(' = ')
+              end
+              if not me:process_node(value) then
+                return
+              end
+            end
+            printer:add_to_curline(' }')
+            return true
+          end
+        local multiliner =
+          function(me, node)
+            local printer = me[1]
+            printer:request_clean_line()
+            printer:add_to_curline('{')
+            printer:inc_indent()
+            for _, key_val in ipairs(node) do
+              local key, value = get_key_val(key_val)
+              printer:request_clean_line()
+              if key then
+                if not me:process_node(key) then
+                  return
+                end
+                printer:add_to_curline(' = ')
+                if not me:process_block(value) then
+                  return
+                end
+                printer:add_to_textline(',')
+              else
+                if not me:process_node(value) then
+                  return
+                end
+                printer:add_to_textline(',')
+              end
+            end
+            printer:dec_indent()
+            printer:request_clean_line()
+            printer:add_to_curline('}')
+            return true
+          end
+        if (#node == 0) then
+          me[1]:add_to_curline('{ }')
+          return true
+        else
+          return me:variate(node, oneliner, multiliner)
+        end
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expressions.type_function'
+] =
+  function(...)
+    local multiliner =
+      function(me, node)
+        local params = node[1]
+        local body = node[2]
+        me[1]:request_clean_line()
+        me[1]:add_to_curline('function')
+        if not me:process_node(params) then
+          return
+        end
+        me[1]:request_clean_line()
+        return me:process_block_multiline(nil, body, 'end')
+      end
+    return
+      function(me, node)
+        return me:variate(node, nil, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.expressions.var_ref'
+] =
+  function(...)
+    return
+      function(me, node)
+        return me:process_node(node[1])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.assignment'
+] =
+  function(...)
+    return
+      function(me, node)
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_textline(' = ')
+        return me:process_block(node[2])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.break_statement'
+] =
+  function(...)
+    return
+      function(me)
+        me[1]:add_to_curline('break')
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.global_statement'
+] =
+  function(...)
+    return
+      function(me, node)
+        local printer = me[1]
+        printer:add_to_curline('global ')
+        if not me:process_block(node[1]) then
+          return
+        end
+        if node[2] then
+          printer:add_to_curline(' = ')
+          if not me:process_block(node[2]) then
+            return
+          end
+        end
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.goto_statement'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:add_to_curline('goto ')
+        return me:process_node(node[1])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.label_statement'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:add_to_curline('::')
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_curline('::')
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.local_assignment'
+] =
+  function(...)
+    return
+      function(me, node)
+        local name_list = node[1]
+        local val_list = node[2]
+        me[1]:add_to_curline('local ')
+        if not me:process_block(name_list) then
+          return
+        end
+        if val_list then
+          me[1]:add_to_textline(' = ')
+          return me:process_block(val_list)
+        end
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.return_statement'
+] =
+  function(...)
+    local oneliner =
+      function(me, node)
+        me[1]:add_to_curline('return ')
+        return me:process_node(node[1])
+      end
+    local multiliner =
+      function(me, node)
+        return me:process_block_multiline('return', node[1])
+      end
+    return
+      function(me, node)
+        if not node[1] then
+          me[1]:add_to_curline('return')
+          return true
+        else
+          return me:variate(node, oneliner, multiliner)
+        end
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.do_block'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:request_clean_line()
+        return me:process_block_multiline('do', node[1], 'end')
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.generic_for_block'
+] =
+  function(...)
+    local header_oneline =
+      function(me, node)
+        me[1]:add_to_curline('for ')
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_curline(' in ')
+        if not me:process_node(node[2]) then
+          return
+        end
+        me[1]:add_to_curline(' do')
+        return true
+      end
+    local in_part_oneline =
+      function(me, node)
+        me[1]:add_to_curline(' in ')
+        return me:process_node(node[2])
+      end
+    local in_part_multiline =
+      function(me, node)
+        me[1]:add_to_textline(' in')
+        me[1]:request_clean_line()
+        return me:process_block(node[2])
+      end
+    local header_multiline =
+      function(me, node)
+        local printer = me[1]
+        printer:add_to_curline('for')
+        printer:request_clean_line()
+        printer:inc_indent()
+        if not me:process_node(node[1]) then
+          return
+        end
+        if
+          not me:variate(node, in_part_oneline, in_part_multiline)
+        then
+          return
+        end
+        printer:dec_indent()
+        printer:request_clean_line()
+        printer:add_to_curline('do')
+        return true
+      end
+    local multiliner =
+      function(me, node)
+        me[1]:request_clean_line()
+        if
+          not me:variate(node, header_oneline, header_multiline)
+        then
+          return
+        end
+        me[1]:request_clean_line()
+        if not me:process_block(node[3]) then
+          return
+        end
+        me[1]:request_clean_line()
+        me[1]:add_to_curline('end')
+        return true
+      end
+    return
+      function(me, node)
+        return me:variate(node, nil, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.if_block'
+] =
+  function(...)
+    local oneline_if =
+      function(me, node)
+        return me:process_block_oneline('if ', node, ' then')
+      end
+    local multiline_if =
+      function(me, node)
+        return me:process_block_multiline('if', node, 'then')
+      end
+    local oneline_elseif =
+      function(me, node)
+        return me:process_block_oneline('elseif ', node, ' then')
+      end
+    local multiline_elseif =
+      function(me, node)
+        return me:process_block_multiline('elseif', node, 'then')
+      end
+    return
+      function(me, node)
+        local printer = me[1]
+        for i, clause in ipairs(node) do
+          printer:request_clean_line()
+          if (clause.type == 'else_part') then
+            if
+              not me:process_block_multiline('else', clause[1])
+            then
+              return
+            end
+          else
+            local oneliner
+            local multiliner
+            if (i == 1) then
+              oneliner = oneline_if
+              multiliner = multiline_if
+            else
+              oneliner = oneline_elseif
+              multiliner = multiline_elseif
+            end
+            if not me:variate(clause[1], oneliner, multiliner) then
+              return
+            end
+            printer:request_clean_line()
+            if not me:process_block(clause[2]) then
+              return
+            end
+          end
+        end
+        printer:request_clean_line()
+        printer:add_to_curline('end')
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.local_named_function'
+] =
+  function(...)
+    return
+      function(me, node)
+        local printer = me[1]
+        local dotted_name = node[1]
+        local params = node[2]
+        local body = node[3]
+        printer:request_clean_line()
+        printer:add_to_curline('local function ')
+        if not me:process_node(dotted_name) then
+          return
+        end
+        if not me:process_node(params) then
+          return
+        end
+        printer:request_clean_line()
+        if not me:process_block_multiline(nil, body, 'end') then
+          return
+        end
+        printer:request_clean_line()
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.named_function'
+] =
+  function(...)
+    return
+      function(me, node)
+        local printer = me[1]
+        local dotted_name = node[1]
+        local colon_name
+        local params
+        local body
+        do
+          local seek_pos = 2
+          if (node[seek_pos].type == 'colon_name') then
+            colon_name = node[seek_pos]
+            seek_pos = seek_pos + 1
+          end
+          params = node[seek_pos]
+          seek_pos = seek_pos + 1
+          body = node[seek_pos]
+        end
+        printer:request_clean_line()
+        printer:add_to_curline('function ')
+        if not me:process_node(dotted_name) then
+          return
+        end
+        if colon_name then
+          if not me:process_node(colon_name) then
+            return
+          end
+        end
+        if not me:process_node(params) then
+          return
+        end
+        printer:request_clean_line()
+        if not me:process_block_multiline(nil, body, 'end') then
+          return
+        end
+        printer:request_clean_line()
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.numeric_for_block'
+] =
+  function(...)
+    return
+      function(me, node)
+        local printer = me[1]
+        local has_increment
+        local body
+        do
+          local seek_pos = 4
+          if (node[seek_pos].type == 'expression') then
+            has_increment = true
+            seek_pos = seek_pos + 1
+          end
+          body = node[seek_pos]
+        end
+        printer:add_to_curline('for ')
+        if not me:process_node(node[1]) then
+          return
+        end
+        printer:add_to_curline(' = ')
+        if not me:process_node(node[2]) then
+          return
+        end
+        printer:add_to_curline(', ')
+        if not me:process_node(node[3]) then
+          return
+        end
+        if has_increment then
+          printer:add_to_curline(', ')
+          if not me:process_node(node[4]) then
+            return
+          end
+        end
+        printer:add_to_curline(' ')
+        return me:process_block_multiline('do', body, 'end')
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.repeat_block'
+] =
+  function(...)
+    local oneliner =
+      function(me, node)
+        return me:process_block_oneline(' ', node)
+      end
+    local multiliner =
+      function(me, node)
+        return me:process_block_multiline(nil, node)
+      end
+    return
+      function(me, node)
+        local body = node[1]
+        local condition = node[2]
+        if
+          not me:process_block_multiline('repeat', body, 'until')
+        then
+          return
+        end
+        if not me:variate(condition, oneliner, multiliner) then
+          return
+        end
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.statements.blocks.while_block'
+] =
+  function(...)
+    local oneliner =
+      function(me, node)
+        return me:process_block_oneline('while ', node, ' do')
+      end
+    local multiliner =
+      function(me, node)
+        return me:process_block_multiline('while', node, 'do')
+      end
+    return
+      function(me, node)
+        local condition = node[1]
+        local body = node[2]
+        return
+          me:variate(condition, oneliner, multiliner) and
+          me:process_block_multiline(nil, body, 'end')
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.attr_name'
+] =
+  function(...)
+    return
+      function(me, node)
+        me:process_node(node[1])
+        if node[2] then
+          me[2]:add_to_curline(' ')
+          me:process_node(node[2])
+        end
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.attr_name_list'
+] =
+  function(...)
+    local process_expr_list = request('expr_list')
+    return
+      function(me, node)
+        local names
+        if (node[1].type == 'list_attr') then
+          if not me:process_node(node[1][1]) then
+            return
+          end
+          me[1]:add_to_curline(' ')
+          names = node[2]
+        else
+          names = node[1]
+        end
+        return process_expr_list(me, names)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.attribute'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:add_to_curline('<')
+        me:process_node(node[1])
+        me[1]:add_to_curline('>')
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.bracket_expr'
+] =
+  function(...)
+    local oneliner =
+      function(me, node)
+        me[1]:add_to_curline('[')
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_curline(']')
+        return true
+      end
+    local multiliner =
+      function(me, node)
+        local printer = me[1]
+        printer:add_to_curline('[')
+        printer:request_clean_line()
+        if not me:process_block(node[1]) then
+          return
+        end
+        printer:request_clean_line()
+        printer:add_to_curline(']')
+        return true
+      end
+    return
+      function(me, node)
+        return me:variate(node, oneliner, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.colon_name'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:add_to_curline(':')
+        return me:process_node(node[1])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.dot_list'
+] =
+  function(...)
+    return
+      function(me, node)
+        return me:process_list(node, '.')
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.dot_name'
+] =
+  function(...)
+    return
+      function(me, node)
+        me[1]:add_to_curline('.')
+        return me:process_node(node[1])
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.expr_list'
+] =
+  function(...)
+    local oneline_delimiter = ', '
+    local oneliner =
+      function(me, node)
+        return me:process_list(node, oneline_delimiter)
+      end
+    local multiline_delimiter =
+      function(me)
+        me[1]:add_to_textline(',')
+        me[1]:request_clean_line()
+      end
+    local multiliner =
+      function(me, node)
+        me[1]:request_clean_line()
+        return
+          me:process_list_variative(
+            node, oneline_delimiter, multiline_delimiter
+          )
+      end
+    return
+      function(me, node)
+        return me:variate(node, oneliner, multiliner)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.function_params'
+] =
+  function(...)
+    local oneline_delimiter = ', '
+    local oneliner =
+      function(me, node)
+        me[1]:add_to_curline('(')
+        if not me:process_list(node, oneline_delimiter) then
+          return
+        end
+        me[1]:add_to_curline(')')
+        return true
+      end
+    local multiline_delimiter =
+      function(me)
+        me[1]:add_to_textline(',')
+        me[1]:request_clean_line()
+      end
+    local multiline_block_processor =
+      function(me, node)
+        return
+          me:process_list_variative(
+            node, oneline_delimiter, multiline_delimiter
+          )
+      end
+    local multiliner =
+      function(me, node)
+        local printer = me[1]
+        printer:add_to_curline('(')
+        printer:request_clean_line()
+        if
+          not me:process_block(node, multiline_block_processor)
+        then
+          return
+        end
+        printer:request_clean_line()
+        printer:add_to_curline(')')
+        return true
+      end
+    return
+      function(me, node)
+        if (#node == 0) then
+          me[1]:add_to_curline('()')
+          return true
+        else
+          return me:variate(node, oneliner, multiliner)
+        end
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.global_all'
+] =
+  function(...)
+    return
+      function(me, node)
+        if not node[1] then
+          me[1]:add_to_curline('*')
+          return true
+        end
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_curline(' *')
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.name_parts'
+] =
+  function(...)
+    return
+      function(me, node)
+        return me:process_list(node)
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.named_vararg'
+] =
+  function(...)
+    return
+      function(me, node)
+        if node[1] then
+          me[1]:add_to_curline('... ')
+          return me:process_node(node[1])
+        end
+        me[1]:add_to_curline(node.value)
+        return true
+      end
+  end
+package.preload[
+  'workshop.concepts.lua.formatter.handlers.wrappers.par_expr'
+] =
+  function(...)
+    local oneliner =
+      function(me, node)
+        me[1]:add_to_curline('(')
+        if not me:process_node(node[1]) then
+          return
+        end
+        me[1]:add_to_curline(')')
+        return true
+      end
+    local multiliner =
+      function(me, node)
+        local printer = me[1]
+        printer:add_to_curline('(')
+        printer:request_clean_line()
+        if not me:process_block(node[1]) then
+          return
+        end
+        printer:request_clean_line()
+        printer:add_to_curline(')')
+        return true
+      end
+    return
+      function(me, node)
+        return me:variate(node, oneliner, multiliner)
+      end
+  end
+package.preload['workshop.concepts.lua.syntax.expression'] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local opt_rep = handy.opt_rep
+    local cho = handy.cho
+    local vararg = request('words.vararg')
+    local type_table = request('type_table')
+    local type_function
+    do
+      local function_body = request('statements.function_body')
+      type_function =
+        { name = 'type_function', 'function', function_body }
+    end
+    local ref_or_call = request('qualifiers.var_or_call')
+    local unary_operator =
+      { name = 'un_op', cho('-', '#', '~', 'not') }
+    local binary_operator =
+      {
+        name = 'bin_op',
+        cho(
+          '==',
+          '~=',
+          '<=',
+          '<<',
+          '<',
+          '>=',
+          '>>',
+          '>',
+          'and',
+          'or',
+          '..',
+          '+',
+          '-',
+          '*',
+          '//',
+          '/',
+          '%',
+          '^',
+          '&',
+          '~',
+          '|'
+        ),
+      }
+    local tokens_accessor =
+      request('!.concepts.lua.tokens_accessor')
+    local type_nil = { name = 'nil', 'nil' }
+    local type_boolean = { name = 'boolean', cho('false', 'true') }
+    local type_number =
+      { name = 'number', tokens_accessor.is_number }
+    local type_string = request('type_string')
+    return
+      {
+        name = 'expression',
+        inner_name = 'expression',
+        opt_rep(unary_operator),
+        cho(
+          ref_or_call,
+          vararg,
+          type_nil,
+          type_boolean,
+          type_number,
+          type_string,
+          type_table,
+          type_function
+        ),
+        opt_rep(binary_operator, '>expression'),
+      }
+  end
+package.preload['workshop.concepts.lua.syntax.statements'] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local opt = handy.opt
+    local opt_rep = handy.opt_rep
+    local cho = handy.cho
+    local assign_or_call
+    do
+      local ref_or_call = request('qualifiers.var_or_call')
+      local expr_list = request('wrappers.expr_list')
+      assign_or_call =
+        {
+          name = 'assign_or_call',
+          ref_or_call,
+          opt(opt_rep(',', ref_or_call), '=', expr_list),
+        }
+    end
+    local named_function = request('statements.named_function')
+    local name = request('words.name')
+    local empty_statement = { name = 'empty_statement', ';' }
+    local label_statement =
+      { name = 'label_statement', '::', name, '::' }
+    local goto_statement = { name = 'goto_statement', 'goto', name }
+    local break_statement = { name = 'break_statement', 'break' }
+    local name_list = request('wrappers.name_list')
+    local expr_list = request('wrappers.expr_list')
+    local attribute = { name = 'attribute', '<', name, '>' }
+    local attr_name_list
+    do
+      local attr_name = { name = 'attr_name', name, opt(attribute) }
+      local list = request('!.mechs.processor.handy').list
+      attr_name_list =
+        {
+          name = 'attr_name_list',
+          { name = 'list_attr', opt(attribute) },
+          { name = 'attr_names', list(attr_name, ',') },
+        }
+    end
+    local local_statement =
+      {
+        name = 'local_statement',
+        'local',
+        cho(
+          {
+            name = 'local_assignment',
+            attr_name_list,
+            opt('=', expr_list),
+          },
+          named_function
+        ),
+      }
+    local global_statement =
+      {
+        name = 'global_statement',
+        'global',
+        cho(
+          { attr_name_list, opt('=', expr_list) },
+          named_function,
+          { name = 'global_all', opt(attribute), '*' }
+        ),
+      }
+    local do_block =
+      { name = 'do_block', 'do', '>statements', 'end' }
+    local if_block =
+      {
+        name = 'if_block',
+        {
+          name = 'if_part',
+          'if',
+          '>expression',
+          'then',
+          '>statements',
+        },
+        opt_rep(
+          {
+            name = 'elseif_part',
+            'elseif',
+            '>expression',
+            'then',
+            '>statements',
+          }
+        ),
+        opt({ name = 'else_part', 'else', '>statements' }),
+        'end',
+      }
+    local while_block =
+      {
+        name = 'while_block',
+        'while',
+        '>expression',
+        'do',
+        '>statements',
+        'end',
+      }
+    local repeat_block =
+      {
+        name = 'repeat_block',
+        'repeat',
+        '>statements',
+        'until',
+        '>expression',
+      }
+    local generic_for_block =
+      {
+        name = 'generic_for_block',
+        'for',
+        name_list,
+        'in',
+        expr_list,
+        'do',
+        '>statements',
+        'end',
+      }
+    local numeric_for_block =
+      {
+        name = 'numeric_for_block',
+        'for',
+        name,
+        '=',
+        '>expression',
+        ',',
+        '>expression',
+        opt(',', '>expression'),
+        'do',
+        '>statements',
+        'end',
+      }
+    local return_statement =
+      {
+        name = 'return_statement',
+        'return',
+        opt(expr_list),
+        opt(empty_statement),
+      }
+    return
+      {
+        name = 'statements',
+        inner_name = 'statements',
+        opt_rep(
+          cho(
+            assign_or_call,
+            named_function,
+            empty_statement,
+            label_statement,
+            goto_statement,
+            break_statement,
+            local_statement,
+            global_statement,
+            do_block,
+            if_block,
+            while_block,
+            repeat_block,
+            generic_for_block,
+            numeric_for_block
+          )
+        ),
+        opt(return_statement),
+      }
+  end
+package.preload['workshop.concepts.lua.syntax.type_string'] =
+  function(...)
+    local tokens_accessor =
+      request('!.concepts.lua.tokens_accessor')
+    return { name = 'string', tokens_accessor.is_string }
+  end
+package.preload['workshop.concepts.lua.syntax.type_table'] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local cho = handy.cho
+    local list = handy.list
+    local opt = handy.opt
+    local key_val
+    do
+      local bracket_expr = request('wrappers.bracket_expr')
+      local name = request('words.name')
+      key_val =
+        {
+          name = 'key_val',
+          opt(cho(bracket_expr, name), '='),
+          '>expression',
+        }
+    end
+    local rec_delim = { cho(',', ';') }
+    return
+      {
+        name = 'table',
+        '{',
+        opt(list(key_val, rec_delim), opt(rec_delim)),
+        '}',
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.syntax.qualifiers.var_or_call'
+] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local cho = handy.cho
+    local opt = handy.opt
+    local opt_rep = handy.opt_rep
+    local name = request('^.words.name')
+    local bracket_expr = request('^.wrappers.bracket_expr')
+    local dot_name = { name = 'dot_name', '.', name }
+    local colon_name = request('^.wrappers.colon_name')
+    local func_args
+    do
+      local expr_list = request('^.wrappers.expr_list')
+      local type_string = request('^.type_string')
+      local type_table = request('^.type_table')
+      func_args =
+        {
+          name = 'func_args',
+          cho({ '(', opt(expr_list), ')' }, type_string, type_table),
+        }
+    end
+    return
+      {
+        name = 'var_or_call',
+        cho(name, { name = 'par_expr', '(', '>expression', ')' }),
+        opt_rep(
+          cho(
+            bracket_expr, dot_name, { opt(colon_name), func_args }
+          )
+        ),
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.syntax.statements.function_body'
+] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local opt = handy.opt
+    local cho = handy.cho
+    local list = handy.list
+    local name = request('^.words.name')
+    local named_vararg = { name = 'named_vararg', '...', opt(name) }
+    return
+      {
+        {
+          name = 'function_params',
+          '(',
+          opt(
+            cho(
+              { list(name, ','), opt(',', named_vararg) },
+              named_vararg
+            )
+          ),
+          ')',
+        },
+        '>statements',
+        'end',
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.syntax.statements.named_function'
+] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local list = handy.list
+    local opt = handy.opt
+    local name = request('^.words.name')
+    local colon_name = request('^.wrappers.colon_name')
+    local function_body = request('function_body')
+    return
+      {
+        name = 'named_function',
+        'function',
+        { name = 'dot_list', list(name, '.') },
+        opt(colon_name),
+        function_body,
+      }
+  end
+package.preload['workshop.concepts.lua.syntax.words.name'] =
+  function(...)
+    local tokens_accessor =
+      request('!.concepts.lua.tokens_accessor')
+    return { name = 'name', tokens_accessor.is_name }
+  end
+package.preload['workshop.concepts.lua.syntax.words.vararg'] =
+  function(...)
+    return { name = 'vararg', '...' }
+  end
+package.preload[
+  'workshop.concepts.lua.syntax.wrappers.bracket_expr'
+] =
+  function(...)
+    return { name = 'bracket_expr', '[', '>expression', ']' }
+  end
+package.preload['workshop.concepts.lua.syntax.wrappers.colon_name'] =
+  function(...)
+    local name = request('^.words.name')
+    return { name = 'colon_name', ':', name }
+  end
+package.preload['workshop.concepts.lua.syntax.wrappers.expr_list'] =
+  function(...)
+    local list = request('!.mechs.processor.handy').list
+    return { name = 'expr_list', list('>expression', ',') }
+  end
+package.preload['workshop.concepts.lua.syntax.wrappers.name_list'] =
+  function(...)
+    local name = request('^.words.name')
+    local list = request('!.mechs.processor.handy').list
+    return { name = 'name_list', list(name, ',') }
+  end
+package.preload['workshop.concepts.lua.tokens_syntax.delim'] =
+  function(...)
+    local long_brackets = request('particles.long_brackets')
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    local handy = request('!.mechs.processor.handy')
+    local opt_rep = handy.opt_rep
+    local cho = handy.cho
+    local comment =
+      { '--', cho(long_brackets, match_regexp('[^\n\r]*')) }
+    return { opt_rep(cho(match_regexp('[ \t\n\r]+'), comment)) }
+  end
+package.preload['workshop.concepts.lua.tokens_syntax.name'] =
+  function(...)
+    local match_name = request('particles.match_name')
+    local keywords_map = request('!.concepts.lua.keywords_map')
+    return
+      function(input)
+        local init_pos = input:get_position()
+        if match_name(input) then
+          local segment =
+            { init_pos, input:get_position() - init_pos }
+          local token = input:get_segment(segment)
+          if not keywords_map[token] then
+            return true
+          else
+            input:set_position(init_pos)
+            return false
+          end
+        end
+      end
+  end
+package.preload['workshop.concepts.lua.tokens_syntax.number'] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local opt = handy.opt
+    local cho = handy.cho
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    local int_16 = match_regexp('%x+')
+    local hex_number =
+      {
+        match_regexp('0[xX]'),
+        cho({ '.', int_16 }, { int_16, opt('.', opt(int_16)) }),
+        opt(match_regexp('[pP][%+%-]?%d+')),
+      }
+    local int_10 = match_regexp('%d+')
+    local dec_number =
+      {
+        cho({ '.', int_10 }, { int_10, opt('.', opt(int_10)) }),
+        opt(match_regexp('[eE][%+%-]?%d+')),
+      }
+    return cho(hex_number, dec_number)
+  end
+package.preload['workshop.concepts.lua.tokens_syntax.string'] =
+  function(...)
+    local handy = request('!.mechs.processor.handy')
+    local opt_rep = handy.opt_rep
+    local cho = handy.cho
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    local long_brackets = request('particles.long_brackets')
+    return
+      {
+        cho(
+          long_brackets,
+          {
+            '"',
+            opt_rep(
+              cho(match_regexp([[[^%\%"]+]]), match_regexp([[%\.]]))
+            ),
+            '"',
+          },
+          {
+            "'",
+            opt_rep(
+              cho(match_regexp([[[^%\%']+]]), match_regexp([[%\.]]))
+            ),
+            "'",
+          }
+        ),
+      }
+  end
+package.preload['workshop.concepts.lua.tokens_syntax.syntel'] =
+  function(...)
+    local match_name = request('particles.match_name')
+    local keywords_map = request('!.concepts.lua.keywords_map')
+    local is_keyword =
+      function(input)
+        local init_pos = input:get_position()
+        if match_name(input) then
+          local segment =
+            { init_pos, input:get_position() - init_pos }
+          local token = input:get_segment(segment)
+          if keywords_map[token] then
+            return true
+          else
+            input:set_position(init_pos)
+            return false
+          end
+        end
+      end
+    local charset = request('!.lua.regexp.charset')
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    local cho = request('!.mechs.processor.handy').cho
+    return
+      {
+        cho(
+          is_keyword,
+          '==',
+          '~=',
+          '<=',
+          '<<',
+          '>=',
+          '>>',
+          '...',
+          '..',
+          '//',
+          '::',
+          match_regexp(
+            charset(
+              {
+                ';',
+                '=',
+                ',',
+                '.',
+                ':',
+                '-',
+                '#',
+                '~',
+                '+',
+                '*',
+                '/',
+                '%',
+                '&',
+                '|',
+                '^',
+                '(',
+                ')',
+                '[',
+                ']',
+                '<',
+                '>',
+                '{',
+                '}',
+              }
+            )
+          )
+        ),
+      }
+  end
+package.preload[
+  'workshop.concepts.lua.tokens_syntax.particles.long_brackets'
+] =
+  function(...)
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    return match_regexp('%[(%=*)%[.-%]%1%]')
+  end
+package.preload[
+  'workshop.concepts.lua.tokens_syntax.particles.match_name'
+] =
+  function(...)
+    local name_pattern = '^[_A-Za-z][_A-Za-z0-9]*'
+    local match_regexp =
+      request('!.mechs.parser.handy').match_regexp
+    return match_regexp(name_pattern)
+  end
+package.preload['workshop.concepts.path_name.get_host_dir'] =
+  function(...)
+    local self_dir = request('syntels').self_dir
+    local is_directory = request('is_directory')
+    local is_absolute = request('is_absolute')
+    local select_seg = request('!.concepts.list.select_seg')
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(pathname)
+        local host_dir
+        local host_dir_end_idx
+        if is_directory(pathname) then
+          host_dir_end_idx = #pathname - 2
+        else
+          host_dir_end_idx = #pathname - 1
+        end
+        if (host_dir_end_idx <= 0) then
+          if is_absolute(pathname) then
+            host_dir = { '' }
+          else
+            host_dir = { self_dir }
+          end
+        else
+          host_dir = select_seg(pathname, 1, host_dir_end_idx)
+        end
+        add_to_list(host_dir, '')
+        return host_dir
+      end
+  end
+package.preload['workshop.concepts.path_name.get_host_dir_str'] =
+  function(...)
+    local pathname_from_str = request('pathname_from_str')
+    local pathname_to_str = request('pathname_to_str')
+    local get_host_dir = request('get_host_dir')
+    return
+      function(pathname)
+        return
+          pathname_to_str(get_host_dir(pathname_from_str(pathname)))
+      end
+  end
+package.preload['workshop.concepts.path_name.is_absolute'] =
+  function(...)
+    return
+      function(pathname)
+        return (pathname[1] == '')
+      end
+  end
+package.preload['workshop.concepts.path_name.is_directory'] =
+  function(...)
+    local self_dir
+    local upper_dir
+    do
+      local syntels = request('syntels')
+      self_dir = syntels.self_dir
+      upper_dir = syntels.upper_dir
+    end
+    return
+      function(pathname)
+        local last_node = pathname[#pathname]
+        return
+          (last_node == '') or
+          (last_node == self_dir) or
+          (last_node == upper_dir)
+      end
+  end
+package.preload['workshop.concepts.path_name.normalize'] =
+  function(...)
+    local pathname_from_str = request('pathname_from_str')
+    local pathname_to_str = request('pathname_to_str')
+    return
+      function(path_name)
+        return pathname_to_str(pathname_from_str(path_name))
+      end
+  end
+package.preload['workshop.concepts.path_name.pathname_from_str'] =
+  function(...)
+    local split_string = request('!.string.split')
+    local check_is_absolute = request('is_absolute')
+    local check_is_directory = request('is_directory')
+    local add_to_list = request('!.concepts.list.add_item')
+    local add_list = request('!.concepts.list.add_list')
+    local empty = ''
+    local sep
+    local self_dir
+    do
+      local syntels = request('syntels')
+      sep = syntels.separator
+      self_dir = syntels.self_dir
+    end
+    return
+      function(path_name)
+        assert_string(path_name)
+        if (path_name == empty) then
+          error('Empty pathname.')
+        end
+        local is_absolute
+        local is_directory
+        local names = { }
+        do
+          local segments = split_string(path_name .. sep, sep)
+          is_absolute = check_is_absolute(segments)
+          is_directory = check_is_directory(segments)
+          for _, segment in ipairs(segments) do
+            if (segment ~= empty) and (segment ~= self_dir) then
+              add_to_list(names, segment)
+            end
+          end
+        end
+        if (#names == 0) and not is_absolute then
+          add_to_list(names, self_dir)
+        end
+        local result = { }
+        if is_absolute then
+          add_to_list(result, empty)
+        end
+        add_list(result, names)
+        if is_directory then
+          add_to_list(result, empty)
+        end
+        return result
+      end
+  end
+package.preload['workshop.concepts.path_name.pathname_to_str'] =
+  function(...)
+    local sep = request('syntels').separator
+    local clean_pathname
+    do
+      local clean_name
+      do
+        local ends_with = request('!.string.ends_with')
+        local str_sub = string.sub
+        clean_name =
+          function(name)
+            local sep_len = #sep
+            while ends_with(name, sep) do
+              name = str_sub(name, 1, -(sep_len + 1))
+            end
+            return name
+          end
+      end
+      local add_to_list = request('!.concepts.list.add_item')
+      clean_pathname =
+        function(pathname)
+          local Result = { }
+          for _, name in ipairs(pathname) do
+            add_to_list(Result, clean_name(name))
+          end
+          return Result
+        end
+    end
+    local list_to_str = request('!.concepts.list.to_string')
+    return
+      function(pathname)
+        return list_to_str(clean_pathname(pathname), sep)
+      end
+  end
+package.preload['workshop.concepts.path_name.syntels'] =
+  function(...)
+    return { separator = '/', self_dir = '.', upper_dir = '..' }
+  end
+package.preload['workshop.concepts.shell.execute'] =
+  function(...)
+    local get_is_aborted =
+      function(result_type_code)
+        if (result_type_code == 'signal') then
+          return true
+        elseif (result_type_code == 'exit') then
+          return false
+        else
+          error('Unknown termination status.')
+        end
+      end
+    local os_tmpname = os.tmpname
+    local os_execute = os.execute
+    local file_to_str = request('!.convert.file_to_str')
+    local os_remove = os.remove
+    return
+      function(command)
+        local output_filename = os_tmpname()
+        local error_filename = os_tmpname()
+        local shell_command =
+          command ..
+          ' ' ..
+          '1>' ..
+          output_filename ..
+          ' ' ..
+          '2>' ..
+          error_filename
+        local _, result_type_code, result_code =
+          os_execute(shell_command)
+        local result =
+          {
+            result_code = result_code,
+            is_aborted = get_is_aborted(result_type_code),
+            output = file_to_str(output_filename),
+            error = file_to_str(error_filename),
+          }
+        os_remove(output_filename)
+        os_remove(error_filename)
+        return (result.result_code == 0), result
+      end
+  end
+package.preload['workshop.concepts.shell.quote'] =
+  function(...)
+    local empty = ''
+    local single_quote
+    local backslash
+    do
+      local ascii_chars = request('!.concepts.ascii.chars')
+      single_quote = ascii_chars.single_quote
+      backslash = ascii_chars.backslash
+    end
+    local list_to_str = request('!.concepts.list.to_string')
+    local str_find = string.find
+    local needs_quoting
+    do
+      local special_chars_regexp
+      local starts_with_comment_regexp
+      do
+        local quote_regexp = request('!.lua.regexp.quote')
+        local charset_regexp = request('!.lua.regexp.charset')
+        do
+          local special_chars = request('quote.special_chars')
+          special_chars_regexp = charset_regexp(special_chars)
+        end
+        do
+          local space_chars = request('quote.space_chars')
+          local space_chars_str = list_to_str(space_chars)
+          local comment_char = '#'
+          starts_with_comment_regexp =
+            '^' ..
+            charset_regexp(space_chars) ..
+            '+' ..
+            comment_char
+        end
+      end
+      needs_quoting =
+        function(str)
+          return
+            (str == empty) or
+            not is_nil(str_find(str, special_chars_regexp)) or
+            not is_nil(str_find(str, starts_with_comment_regexp))
+        end
+    end
+    local split_string = request('!.string.split')
+    local add_to_list = request('!.concepts.list.add_item')
+    local quote
+    quote =
+      function(str)
+        assert_string(str)
+        if not needs_quoting(str) then
+          return str
+        end
+        if not str_find(str, single_quote) then
+          return single_quote .. str .. single_quote
+        end
+        str = str .. single_quote
+        local raw_items = split_string(str, single_quote)
+        local items = { }
+        for _, item in ipairs(raw_items) do
+          local quoted_item
+          if (item == empty) then
+            quoted_item = empty
+          else
+            quoted_item = quote(item)
+          end
+          add_to_list(items, quoted_item)
+        end
+        return list_to_str(items, backslash .. single_quote)
+      end
+    return quote
+  end
+package.preload['workshop.concepts.shell.split_shebang'] =
+  function(...)
+    local shebang_prefix = '#!'
+    local newline = request('!.concepts.ascii.chars').newline
+    local starts_with = request('!.string.starts_with')
+    local str_find = string.find
+    local str_sub = string.sub
+    return
+      function(str)
+        assert_string(str)
+        if not starts_with(str, shebang_prefix) then
+          return nil, str
+        end
+        local newline_pos = str_find(str, newline)
+        if not newline_pos then
+          return str, ''
+        end
+        local shebang_str = str_sub(str, 1, newline_pos - 1)
+        local rest_str = str_sub(str, newline_pos + 1)
+        return shebang_str, rest_str
+      end
+  end
+package.preload['workshop.concepts.shell.quote.space_chars'] =
+  function(...)
+    local ascii_chars = request('!.concepts.ascii.chars')
+    return
+      { ascii_chars.tab, ascii_chars.space, ascii_chars.newline }
+  end
+package.preload['workshop.concepts.shell.quote.special_chars'] =
+  function(...)
+    local special_chars
+    do
+      local ascii_chars = request('!.concepts.ascii.chars')
+      local space_chars = request('space_chars')
+      local add_list = request('!.concepts.list.add_list')
+      special_chars =
+        {
+          ascii_chars.single_quote,
+          ascii_chars.double_quote,
+          ascii_chars.bang,
+          ascii_chars.dollar_sign,
+          ascii_chars.ampersand,
+          ascii_chars.asterisk,
+          ascii_chars.semicolon,
+          ascii_chars.backslash,
+          ascii_chars.caret,
+          ascii_chars.backtick,
+          ascii_chars.pipe,
+          ascii_chars.less_than,
+          ascii_chars.greater_than,
+          ascii_chars.opening_paren,
+          ascii_chars.closing_paren,
+          ascii_chars.opening_bracket,
+          ascii_chars.closing_bracket,
+          ascii_chars.opening_brace,
+          ascii_chars.closing_brace,
+        }
+      add_list(special_chars, space_chars)
+    end
+    return special_chars
+  end
+package.preload['workshop.concepts.streams.output.string'] =
+  function(...)
+    local write
+    do
+      local add_to = request('!.concepts.list.add_item')
+      write =
+        function(me, data_str)
+          assert_string(data_str)
+          add_to(me, data_str)
+        end
+    end
+    local get_string
+    do
+      local list_to_string = request('!.concepts.list.to_string')
+      get_string =
+        function(me)
+          return list_to_string(me)
+        end
+    end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function()
+          local me = { }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      { create = create, write = write, get_string = get_string }
+    return interface
+  end
+package.preload['workshop.concepts.streams.seekable.input'] =
+  function(...)
+    local get_segment =
+      function(me, seg)
+        local init_pos = me:get_position()
+        me:set_position(seg[1])
+        local result = me:read(seg[2])
+        me:set_position(init_pos)
+        return result
+      end
+    return { get_segment = get_segment }
+  end
+package.preload['workshop.concepts.streams.seekable.input.string'] =
+  function(...)
+    local get_position =
+      function(me)
+        return me[1]
+      end
+    local set_position
+    do
+      local constrain = request('!.number.constrain')
+      set_position =
+        function(me, new_position)
+          me[1] = constrain(new_position, 1, #me[2] + 1)
+        end
+    end
+    local get_length =
+      function(me)
+        return #me[2]
+      end
+    local str_sub = string.sub
+    local read =
+      function(me, num_slots)
+        local pos = me[1]
+        local result = str_sub(me[2], pos, pos + num_slots - 1)
+        if (#result == num_slots) then
+          me[1] = pos + #result
+          return result
+        end
+      end
+    local match_string =
+      function(me, str)
+        local pos = me[1]
+        local segment = str_sub(me[2], pos, pos + #str - 1)
+        if (segment == str) then
+          me[1] = pos + #str
+          return true
+        end
+      end
+    local match_regexp
+    do
+      local str_find = string.find
+      match_regexp =
+        function(me, pattern)
+          local start, finish, capture =
+            str_find(me[2], pattern, me[1])
+          if start then
+            me[1] = finish + 1
+            capture = capture or str_sub(me[2], start, finish)
+            return capture
+          end
+        end
+    end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(str)
+          local me = { 1, str }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        get_position = get_position,
+        set_position = set_position,
+        read = read,
+        get_length = get_length,
+        match_string = match_string,
+        match_regexp = match_regexp,
+      }
+    local merge = request('!.table.merge')
+    local common_input = request('^.input')
+    merge(interface, common_input)
+    return interface
+  end
+package.preload[
+  'workshop.concepts.streams.seekable.input.typed_strings'
+] =
+  function(...)
+    local get_position =
+      function(me)
+        return me[1]
+      end
+    local set_position =
+      function(me, new_position)
+        me[1] = new_position
+      end
+    local get_sequence =
+      function(me)
+        return me[3]
+      end
+    local read =
+      function(me)
+        if (me[1] > me[2]) then
+          return
+        end
+        local result = me[3][me[1]][1]
+        me[1] = me[1] + 1
+        return result
+      end
+    local match_type =
+      function(me, type)
+        if (me[1] > me[2]) then
+          return
+        end
+        if (me[3][me[1]].type == type) then
+          me[1] = me[1] + 1
+          return true
+        end
+      end
+    local match_string =
+      function(me, str)
+        if (me[1] > me[2]) then
+          return
+        end
+        if (me[3][me[1]][1] == str) then
+          me[1] = me[1] + 1
+          return true
+        end
+      end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(list)
+          local me = { 1, #list, list }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        get_position = get_position,
+        set_position = set_position,
+        read = read,
+        match_type = match_type,
+        match_string = match_string,
+        get_sequence = get_sequence,
+      }
+    local merge = request('!.table.merge')
+    local common_input = request('^.input')
+    merge(interface, common_input)
+    return interface
+  end
+package.preload[
+  'workshop.concepts.streams.seekable.output.sequence'
+] =
+  function(...)
+    local set_position =
+      function(me, idx)
+        me[1] = idx
+        for i = #me[2], me[1], -1 do
+          me[2][i] = nil
+        end
+      end
+    local get_position =
+      function(me)
+        return me[1]
+      end
+    local write =
+      function(me, item)
+        me[2][me[1]] = item
+        me[1] = me[1] + 1
+      end
+    local get_values =
+      function(me)
+        return me[2]
+      end
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function()
+          local me = { 1, { } }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface =
+      {
+        create = create,
+        get_position = get_position,
+        set_position = set_position,
+        write = write,
+        get_values = get_values,
+      }
+    return interface
+  end
+package.preload['workshop.concepts.words.to_string'] =
+  function(...)
+    local space = request('!.concepts.ascii.chars').space
+    local list_to_string = request('!.concepts.list.to_string')
+    return
+      function(words)
+        return list_to_string(words, space)
+      end
+  end
+package.preload['workshop.convert.file_from_str'] =
+  function(...)
+    return request('!.file_system.file.create')
+  end
+package.preload['workshop.convert.file_to_str'] =
+  function(...)
+    return request('!.file_system.file.to_string')
+  end
+package.preload['workshop.file_system.directory.create'] =
+  function(...)
+    local directory_exists = request('exists')
+    local get_mkdir_command =
+      request('!.mechs.cmdline.get_cmd_mkdir')
+    return
+      function(dir_name)
+        assert_string(dir_name)
+        if directory_exists(dir_name) then
+          return true
+        end
+        get_mkdir_command(dir_name):execute()
+        if directory_exists(dir_name) then
+          return true
+        end
+        return false
+      end
+  end
+package.preload['workshop.file_system.directory.exists'] =
+  function(...)
+    local get_cmd_dir_exists =
+      request('!.mechs.cmdline.get_cmd_dir_exists')
+    return
+      function(dir_name)
+        return (get_cmd_dir_exists(dir_name):execute())
+      end
+  end
+package.preload['workshop.file_system.file.close'] =
+  function(...)
+    local io_type = io.type
+    return
+      function(File)
+        local file_type = io_type(File)
+        if not is_string(file_type) then
+          return
+        end
+        if (file_type == 'closed file') then
+          return
+        end
+        File:close()
+      end
+  end
+package.preload['workshop.file_system.file.create'] =
+  function(...)
+    local get_dir_name =
+      request('!.concepts.path_name.get_host_dir_str')
+    local mkdir = request('!.file_system.directory.create')
+    local open_file = request('open')
+    local close_file = request('close')
+    return
+      function(pathname, contents)
+        assert_string(pathname)
+        assert_string(contents)
+        mkdir(get_dir_name(pathname))
+        local file = open_file(pathname, 'wb')
+        file:write(contents)
+        close_file(file)
+      end
+  end
+package.preload['workshop.file_system.file.open'] =
+  function(...)
+    local default_mode = 'rb'
+    local io_open = io.open
+    return
+      function(pathname, mode)
+        assert_string(pathname)
+        mode = mode or default_mode
+        local file, err_msg = io_open(pathname, mode)
+        if not file then
+          error(err_msg, 2)
+        end
+        return file
+      end
+  end
+package.preload['workshop.file_system.file.to_string'] =
+  function(...)
+    local open_file = request('open')
+    local close_file = request('close')
+    return
+      function(pathname)
+        local file = open_file(pathname, 'rb')
+        local result = file:read('a')
+        close_file(file)
+        return result
+      end
+  end
+package.preload['workshop.lua.reformat_code'] =
+  function(...)
+    local get_ast
+    do
+      local tokens_syntax = request('!.concepts.lua.tokens_syntax')
+      local string_input_stream =
+        request('!.concepts.streams.seekable.input.string')
+      local parse = request('!.mechs.parser.parse')
+      local tokens_accessor =
+        request('!.concepts.lua.tokens_accessor')
+      local syntax = request('!.concepts.lua.syntax')
+      local transform_ast = request('!.concepts.lua.transform_ast')
+      get_ast =
+        function(code_str)
+          local input_str = string_input_stream.create(code_str)
+          local is_ok, tokens = parse(input_str, tokens_syntax)
+          local input_tokens = tokens_accessor.create(tokens)
+          local is_ok, syntax_ast = parse(input_tokens, syntax)
+          return transform_ast(syntax_ast)
+        end
+    end
+    local split_shebang = request('!.concepts.shell.split_shebang')
+    local serialize_ast = request('!.concepts.lua.run_formatter')
+    local newline = request('!.concepts.ascii.chars').newline
+    return
+      function(shell_code_str, options)
+        local shebang_str, lua_code_str =
+          split_shebang(shell_code_str)
+        local result_str =
+          serialize_ast(get_ast(lua_code_str), options)
+        if shebang_str then
+          result_str = shebang_str .. newline .. result_str
+        end
+        return result_str
+      end
+  end
+package.preload['workshop.lua.regexp.charset'] =
+  function(...)
+    local list_to_str = request('!.concepts.list.to_string')
+    local defuse = request('!.lua.regexp.quote')
+    local to_charset = request('to_charset')
+    return
+      function(chars)
+        return to_charset(defuse(list_to_str(chars)))
+      end
+  end
+package.preload['workshop.lua.regexp.magic_charset'] =
+  function(...)
+    local defused_magic_chars_str
+    do
+      local ascii = request('!.concepts.ascii.chars')
+      local magic_chars =
+        {
+          ascii.caret,
+          ascii.dollar_sign,
+          ascii.percent,
+          ascii.dot,
+          ascii.question_mark,
+          ascii.asterisk,
+          ascii.plus,
+          ascii.minus,
+          ascii.opening_paren,
+          ascii.closing_paren,
+          ascii.opening_bracket,
+          ascii.closing_bracket,
+        }
+      local list_to_str = request('!.concepts.list.to_string')
+      local str_gsub = string.gsub
+      defused_magic_chars_str =
+        str_gsub(list_to_str(magic_chars), '.', '%%%0')
+    end
+    local to_charset = request('to_charset')
+    return to_charset(defused_magic_chars_str)
+  end
+package.preload['workshop.lua.regexp.quote'] =
+  function(...)
+    local magic_charset = request('magic_charset')
+    local str_gsub = string.gsub
+    return
+      function(str)
+        return str_gsub(str, magic_charset, '%%%0')
+      end
+  end
+package.preload['workshop.lua.regexp.to_charset'] =
+  function(...)
+    return
+      function(str)
+        return '[' .. str .. ']'
+      end
+  end
+package.preload['workshop.mechs.parse_command_line'] =
+  function(...)
+    local parse_item
+    do
+      local key_str_pattern = '^%-%-([%w%-]+)=(.*)$'
+      local str_match = string.match
+      parse_item =
+        function(item)
+          local str_name, str_value =
+            str_match(item, key_str_pattern)
+          if str_name then
+            return true, str_name, str_value
+          end
+        end
+    end
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(items)
+        assert_table(items)
+        local result = { }
+        for _, item in ipairs(items) do
+          assert_string(item)
+          local is_ok, key, value = parse_item(item)
+          if not is_ok then
+            add_to_list(result, item)
+            goto next
+          end
+          result[key] = value
+          ::next::
+        end
+        return result
+      end
+  end
+package.preload['workshop.mechs.processor'] =
+  function(...)
+    local match = request('processor.match')
+    local interface
+    local create
+    do
+      local attach_methods = request('!.table.attach_methods')
+      create =
+        function(input, output, on_match)
+          assert_table(input)
+          assert_table(output)
+          assert_function(on_match)
+          local me = { input, output, on_match }
+          attach_methods(me, interface)
+          return me
+        end
+    end
+    interface = { create = create, match = match }
+    return interface
+  end
+package.preload['workshop.mechs.cmdline.get_cmd_dir_exists'] =
+  function(...)
+    local normalize = request('!.concepts.path_name.normalize')
+    local shell_command = request('!.concepts.shell_command')
+    return
+      function(pathname)
+        local command = { 'test', '-d', normalize(pathname) }
+        return shell_command.create(command)
+      end
+  end
+package.preload['workshop.mechs.cmdline.get_cmd_mkdir'] =
+  function(...)
+    local normalize = request('!.concepts.path_name.normalize')
+    local shell_command = request('!.concepts.shell_command')
+    return
+      function(dir_name)
+        local command = { 'mkdir', '-p', normalize(dir_name) }
+        return shell_command.create(command)
+      end
+  end
+package.preload['workshop.mechs.geometry.1d.segments.is_inside'] =
+  function(...)
+    return
+      function(seg_outer, seg_inner)
+        return
+          (seg_inner[1] >= seg_outer[1]) and
+          (
+            seg_inner[1] +
+            seg_inner[2] <= seg_outer[1] +
+            seg_outer[2]
+          )
+      end
+  end
+package.preload['workshop.mechs.graph.assembly_order'] =
+  function(...)
+    local dfs = request('dfs')
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(graph, options)
+        local assembly_order_seq = { }
+        local handle_leave =
+          function(node)
+            add_to_list(assembly_order_seq, node)
+          end
+        options = options or { }
+        options.handle_leave = handle_leave
+        local node_recs = dfs(graph, options)
+        return node_recs, assembly_order_seq
+      end
+  end
+package.preload['workshop.mechs.graph.dfs'] =
+  function(...)
+    local dfs_class = request('dfs.interface')
+    return
+      function(graph, options)
+        local dfs = new(dfs_class, options)
+        dfs:run(graph)
+        return dfs.nodes_status
+      end
+  end
+package.preload['workshop.mechs.graph.dfs.dfs'] =
+  function(...)
+    return
+      function(me, graph)
+        me.nodes_status = { }
+        local handle_discovery = me.handle_discovery
+        local handle_leave = me.handle_leave
+        local nodes_status = me.nodes_status
+        local get_children = me.get_children
+        local init_node_rec =
+          function(node)
+            nodes_status[node] =
+              nodes_status[node] or { node = node }
+          end
+        local time = 0
+        local dfs_visit
+        local process =
+          function(parent, parent_key, node, depth)
+            init_node_rec(node)
+            local node_rec = nodes_status[node]
+            node_rec.refs = node_rec.refs or { }
+            node_rec.refs[parent] = node_rec.refs[parent] or { }
+            node_rec.refs[parent][parent_key] = true
+            if not node_rec.color then
+              node_rec.parent = parent
+              node_rec.parent_key = parent_key
+              dfs_visit(node, depth + 1)
+            elseif (node_rec.color == 'gray') then
+              node_rec.part_of_cycle = true
+              nodes_status[parent].part_of_cycle = true
+            end
+          end
+        dfs_visit =
+          function(node, depth)
+            time = time + 1
+            local node_rec = nodes_status[node]
+            node_rec.discovery_time = time
+            node_rec.color = 'gray'
+            handle_discovery(node, node_rec, depth)
+            for _, child in ipairs(me:get_children(node)) do
+              process(node, child.key, child.value, depth)
+            end
+            time = time + 1
+            node_rec.color = 'black'
+            node_rec.finish_time = time
+            handle_leave(node, node_rec, depth)
+          end
+        init_node_rec(graph)
+        dfs_visit(graph, 0)
+      end
+  end
+package.preload['workshop.mechs.graph.dfs.get_children'] =
+  function(...)
+    local get_key_vals = request('!.table.get_key_vals')
+    local add_to_list = request('!.concepts.list.add_item')
+    local compare_keys =
+      request('!.table.ordered_pass.compare_keys')
+    local tbl_sort = table.sort
+    return
+      function(me, node)
+        local also_visit_keys = me.also_visit_keys
+        local key_vals = get_key_vals(node)
+        local result = { }
+        for _, rec in ipairs(key_vals) do
+          if is_table(rec.value) then
+            add_to_list(result, rec)
+          end
+          if also_visit_keys and is_table(rec.key) then
+            add_to_list(result, { key = rec.key, value = rec.key })
+          end
+        end
+        tbl_sort(result, compare_keys)
+        return result
+      end
+  end
+package.preload['workshop.mechs.graph.dfs.interface'] =
+  function(...)
+    local empty_func =
+      function()
+      end
+    return
+      {
+        get_children = request('get_children'),
+        handle_discovery = empty_func,
+        handle_leave = empty_func,
+        also_visit_keys = false,
+        table_iterator = request('!.table.ordered_pass'),
+        run = request('dfs'),
+        nodes_status = { },
+      }
+  end
+package.preload['workshop.mechs.parser.fold'] =
+  function(...)
+    local is_inside =
+      request('!.mechs.geometry.1d.segments.is_inside')
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(struc)
+        if (#struc >= 2) then
+          local src_idx = 2
+          local dest_idx = 1
+          local result = { struc[1] }
+          repeat
+            if
+              not is_inside(
+                struc[src_idx].seg, result[dest_idx].seg
+              )
+            then
+              dest_idx = dest_idx + 1
+              result[dest_idx] = struc[src_idx]
+            else
+              local start_idx = dest_idx
+              repeat
+                start_idx = start_idx - 1
+              until
+                not result[start_idx] or
+                not is_inside(
+                  struc[src_idx].seg, result[start_idx].seg
+                )
+              start_idx = start_idx + 1
+              local dest_table =
+                {
+                  type = struc[src_idx].type,
+                  seg = struc[src_idx].seg,
+                }
+              local copy_idx = start_idx
+              for i = start_idx, dest_idx do
+                add_to_list(dest_table, result[i])
+              end
+              result[start_idx] = dest_table
+              dest_idx = start_idx
+            end
+            src_idx = src_idx + 1
+          until (src_idx > #struc)
+          dest_idx = dest_idx + 1
+          while result[dest_idx] do
+            result[dest_idx] = nil
+            dest_idx = dest_idx + 1
+          end
+          struc = result
+        end
+        if (#struc == 1) then
+          struc = struc[1]
+        end
+        return struc
+      end
+  end
+package.preload['workshop.mechs.parser.handy'] =
+  function(...)
+    local spawn_match_function
+    do
+      local start_regexp = '^'
+      local starts_with = request('!.string.starts_with')
+      spawn_match_function =
+        function(pattern)
+          assert_string(pattern)
+          assert(pattern ~= '')
+          if not starts_with(pattern, start_regexp) then
+            pattern = start_regexp .. pattern
+          end
+          return
+            function(stream)
+              return stream:match_regexp(pattern)
+            end
+        end
+    end
+    local any_char =
+      function(stream)
+        return stream:block_read(1)
+      end
+    return
+      { match_regexp = spawn_match_function, any_char = any_char }
+  end
+package.preload['workshop.mechs.parser.parse'] =
+  function(...)
+    local output_seq =
+      request('!.concepts.streams.seekable.output.sequence')
+    local data_processor = request('!.mechs.processor')
+    local on_match =
+      function(input, output, name, init_pos)
+        local len = input:get_position() - init_pos
+        if (len == 0) then
+          return
+        end
+        output:write({ type = name, seg = { init_pos, len } })
+      end
+    local fold = request('fold')
+    local populate = request('populate')
+    return
+      function(input, grammar)
+        assert_table(input)
+        assert(
+          is_table(grammar) or
+          is_string(grammar) or
+          is_function(grammar)
+        )
+        local output = output_seq.create()
+        local processor =
+          data_processor.create(input, output, on_match)
+        local is_parsed = processor:match(grammar)
+        local data = fold(output:get_values())
+        populate(data, input)
+        return is_parsed, data
+      end
+  end
+package.preload['workshop.mechs.parser.populate'] =
+  function(...)
+    return
+      function(node, input)
+        local populate_leaves
+        populate_leaves =
+          function(node)
+            if not is_table(node) then
+              return
+            end
+            if (#node == 0) then
+              node[1] = input:get_segment(node.seg)
+            else
+              for _, subnode in ipairs(node) do
+                populate_leaves(subnode)
+              end
+            end
+          end
+        local strip_segments
+        strip_segments =
+          function(node)
+            if not is_table(node) then
+              return
+            end
+            node.seg = nil
+            for _, subnode in ipairs(node) do
+              strip_segments(subnode)
+            end
+          end
+        populate_leaves(node)
+        strip_segments(node)
+      end
+  end
+package.preload['workshop.mechs.processor.handy'] =
+  function(...)
+    local cho =
+      function(...)
+        return { mode_choice = true, ... }
+      end
+    local rep =
+      function(...)
+        return { f_rep = true, ... }
+      end
+    local opt =
+      function(...)
+        return { op = 'opt', ... }
+      end
+    local is_not =
+      function(...)
+        return { op = 'neg', ... }
+      end
+    local opt_rep =
+      function(...)
+        return { op = 'opt', f_rep = true, ... }
+      end
+    local list =
+      function(...)
+        local body = { ... }
+        assert(#body >= 2)
+        local delimiter = body[#body]
+        body[#body] = nil
+        return { body, opt_rep(delimiter, body) }
+      end
+    local interleave
+    do
+      local tbl_insert = table.insert
+      interleave =
+        function(t, delimiter)
+          assert_table(t)
+          for i = #t, 2, -1 do
+            tab_insert(t, i, delimiter)
+          end
+          return t
+        end
+    end
+    return
+      {
+        cho = cho,
+        rep = rep,
+        opt = opt,
+        is_not = is_not,
+        opt_rep = opt_rep,
+        list = list,
+        interleave = interleave,
+      }
+  end
+package.preload['workshop.mechs.processor.link'] =
+  function(...)
+    local pass_graph = request('!.mechs.graph.dfs')
+    local is_producer =
+      function(node)
+        return is_string(node.inner_name)
+      end
+    local ref_pattern = '^%>(%a[%a%d_]*)$'
+    local is_consumer =
+      function(node)
+        local result
+        for i = 1, #node do
+          if is_string(node[i]) then
+            local ref_name = node[i]:match(ref_pattern)
+            if ref_name then
+              result = true
+              break
+            end
+          end
+        end
+        return result
+      end
+    local add_producer =
+      function(node, producers)
+        local name = node.inner_name
+        if producers[name] then
+        else
+          producers[name] = node
+        end
+      end
+    local add_consumer =
+      function(node, consumers)
+        if consumers[node] then
+        else
+          consumers[node] = node
+        end
+      end
+    local resolve_links =
+      function(node, producers)
+        local has_unresolved_links
+        for i = 1, #node do
+          if is_string(node[i]) then
+            local ref_name = node[i]:match(ref_pattern)
+            if ref_name then
+              if producers[ref_name] then
+                node[i] = producers[ref_name]
+              else
+                has_unresolved_links = true
+              end
+            end
+          end
+        end
+        return not has_unresolved_links
+      end
+    return
+      function(node, producers, consumers)
+        local producers = producers or { }
+        local consumers = consumers or { }
+        local handle_discovery =
+          function(node, node_rec, deep)
+            if is_producer(node) then
+              add_producer(node, producers)
+            end
+            if is_consumer(node) then
+              add_consumer(node, consumers)
+            end
+          end
+        local handle_leave =
+          function(node, node_rec, deep)
+            if node.inner_name then
+              node.inner_name = nil
+            end
+          end
+        pass_graph(node, { handle_discovery = handle_discovery })
+        for k, v in pairs(consumers) do
+          if resolve_links(v, producers) then
+            consumers[k] = nil
+          end
+        end
+        pass_graph(node, { handle_leave = handle_leave })
+      end
+  end
+package.preload['workshop.mechs.processor.match'] =
+  function(...)
+    local match
+    match =
+      function(me, rule)
+        local rule_type = type(rule)
+        if (rule_type == 'string') then
+          return me[1]:match_string(rule)
+        elseif (rule_type == 'function') then
+          return rule(me[1], me[2])
+        elseif (rule_type == 'table') then
+          local op_neg = (rule.op == 'neg')
+          local op_opt = (rule.op == 'opt')
+          local f_rep = rule.f_rep
+          if f_rep and op_neg then
+            f_rep = nil
+          end
+          local rule_name = rule.name
+          local result
+          local repeat_result
+          local mode_choice = rule.mode_choice
+          local mode_seq = not mode_choice
+          ::restart::
+          local round_in_stream_pos = me[1]:get_position()
+          local round_out_stream_pos = me[2]:get_position()
+          if mode_seq then
+            result = true
+            for i = 1, #rule do
+              if not match(me, rule[i]) then
+                result = false
+                break
+              end
+            end
+          else
+            result = false
+            for i = 1, #rule do
+              if match(me, rule[i]) then
+                result = true
+                break
+              end
+            end
+          end
+          if not result then
+            me[1]:set_position(round_in_stream_pos)
+            me[2]:set_position(round_out_stream_pos)
+          elseif rule_name then
+            me[3](me[1], me[2], rule_name, round_in_stream_pos)
+          end
+          if f_rep then
+            if result then
+              repeat_result = true
+              goto restart
+            else
+              result = repeat_result
+            end
+          end
+          if op_opt then
+            result = true
+          elseif op_neg then
+            result = not result
+          end
+          return result
+        end
+      end
+    return match
+  end
+package.preload['workshop.mechs.processor.optimize'] =
+  function(...)
+    local assembly_order = request('!.mechs.graph.assembly_order')
+    local get_num_refs =
+      function(node_rec)
+        local result = 0
+        if node_rec.refs then
+          for parent, parent_keys in pairs(node_rec.refs) do
+            for field in pairs(parent_keys) do
+              result = result + 1
+            end
+          end
+        end
+        return result
+      end
+    local get_first_parent =
+      function(node_rec)
+        local parent, child_key
+        if node_rec.refs then
+          parent, child_key = next(node_rec.refs)
+          child_key = next(child_key)
+        end
+        return parent, child_key
+      end
+    local not_both =
+      function(a, b)
+        return not (a and b)
+      end
+    local modes_are_compatible =
+      function(mode_a, mode_b)
+        return (not mode_a and not mode_b) or (mode_a == mode_b)
+      end
+    local tbl_remove = table.remove
+    local tbl_insert = table.insert
+    return
+      function(grammar)
+        local embed =
+          function(parent, child_key, node)
+            parent.name = parent.name or node.name
+            parent.op = parent.op or node.op
+            parent.f_rep = parent.f_rep or node.f_rep
+            tbl_remove(parent, child_key)
+            for j = #node, 1, -1 do
+              tbl_insert(parent, child_key, node[j])
+            end
+          end
+        ::restart::
+        local node_recs, node_order =
+          assembly_order(grammar, { table_iterator = pairs })
+        for i = 1, #node_order do
+          local node = node_order[i]
+          if (#node > 0) then
+            local node_rec = node_recs[node]
+            if (get_num_refs(node_rec) <= 1) then
+              local parent, child_key = get_first_parent(node_rec)
+              if parent then
+                if
+                  (#parent == 1) and
+                  not_both(parent.name, node.name) and
+                  modes_are_compatible(
+                    parent.mode_choice, node.mode_choice
+                  ) and
+                  (
+                    (not parent.op) or
+                    (not node.op) or
+                    ((parent.op == 'opt') and (node.op == 'opt'))
+                  )
+                then
+                  embed(parent, child_key, node)
+                elseif
+                  not node.name and
+                  modes_are_compatible(
+                    parent.mode_choice, node.mode_choice
+                  ) and
+                  (not parent.f_rep and not node.f_rep) and
+                  (not parent.op and not node.op)
+                then
+                  embed(parent, child_key, node)
+                  goto restart
+                end
+              end
+            end
+          end
+        end
+      end
+  end
+package.preload['workshop.number.constrain'] =
+  function(...)
+    return
+      function(num, min, max)
+        if (num < min) then
+          return min
+        end
+        if (num > max) then
+          return max
+        end
+        return num
+      end
+  end
+package.preload['workshop.number.is_natural'] =
+  function(...)
+    return
+      function(number)
+        assert_number(number)
+        if not (is_integer(number) and (number >= 1)) then
+          return false
+        end
+        return true
+      end
+  end
+package.preload['workshop.string.ends_with'] =
+  function(...)
+    local str_sub = string.sub
+    return
+      function(base_str, postfix_str)
+        return (str_sub(base_str, -#postfix_str, -1) == postfix_str)
+      end
+  end
+package.preload['workshop.string.split'] =
+  function(...)
+    local ends_with = request('!.string.ends_with')
+    local quote_regexp = request('!.lua.regexp.quote')
+    local str_find = string.find
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(str, delimiter)
+        assert_string(str)
+        assert_string(delimiter)
+        if (delimiter == '') then
+          return { str }
+        end
+        if not ends_with(str, delimiter) then
+          str = str .. delimiter
+        end
+        local item_capture =
+          '(.-)' .. quote_regexp(delimiter) .. '()'
+        local start_pos = 1
+        local end_pos
+        local item_str
+        local result = { }
+        while true do
+          start_pos, end_pos, item_str =
+            str_find(str, item_capture, start_pos)
+          if not start_pos then
+            break
+          end
+          add_to_list(result, item_str)
+          start_pos = end_pos + 1
+        end
+        return result
+      end
+  end
+package.preload['workshop.string.starts_with'] =
+  function(...)
+    local str_sub = string.sub
+    return
+      function(base_str, prefix_str)
+        return (str_sub(base_str, 1, #prefix_str) == prefix_str)
+      end
+  end
+package.preload['workshop.string.trim_tail'] =
+  function(...)
+    local str_sub = string.sub
+    local space = request('!.concepts.ascii.chars').space
+    return
+      function(str)
+        local read_pos = #str
+        while (str_sub(str, read_pos, read_pos) == space) do
+          read_pos = read_pos - 1
+        end
+        return str_sub(str, 1, read_pos)
+      end
+  end
+package.preload['workshop.system.install_assert_functions'] =
+  function(...)
+    local spawn_assert_func
+    do
+      local str_format = string.format
+      spawn_assert_func =
+        function(type_name)
+          local checker = _G['is_' .. type_name]
+          assert(checker)
+          return
+            function(val)
+              if not checker(val) then
+                local err_msg =
+                  str_format(
+                    'assert_%s(%s)', type_name, tostring(val)
+                  )
+                error(err_msg)
+              end
+            end
+        end
+    end
+    local type_names = request('!.concepts.lua.type_names')
+    local number_type_names =
+      request('!.concepts.lua.number_type_names')
+    local install_assert_funcs =
+      function()
+        for _, type_name in ipairs(type_names) do
+          _G['assert_' .. type_name] = spawn_assert_func(type_name)
+        end
+        for _, number_type_name in ipairs(number_type_names) do
+          _G['assert_' .. number_type_name] =
+            spawn_assert_func(number_type_name)
+        end
+      end
+    return install_assert_funcs
+  end
+package.preload['workshop.system.install_is_functions'] =
+  function(...)
+    local type_is =
+      function(type_name)
+        return
+          function(val)
+            return (type(val) == type_name)
+          end
+      end
+    local number_is
+    do
+      local math_type = math.type
+      number_is =
+        function(type_name)
+          return
+            function(val)
+              if not is_number(val) then
+                return false
+              end
+              return (math_type(val) == type_name)
+            end
+        end
+    end
+    local type_names = request('!.concepts.lua.type_names')
+    local number_type_names =
+      request('!.concepts.lua.number_type_names')
+    return
+      function()
+        for _, type_name in ipairs(type_names) do
+          _G['is_' .. type_name] = type_is(type_name)
+        end
+        for _, number_type_name in ipairs(number_type_names) do
+          _G['is_' .. number_type_name] =
+            number_is(number_type_name)
+        end
+      end
+  end
+package.preload['workshop.table.apply_table'] =
+  function(...)
+    local replace_str = 'replace'
+    local remove_str = 'remove'
+    local assert_rule =
+      function(rule)
+        local action = rule[3]
+        if
+          is_boolean(rule[1]) and
+          is_boolean(rule[2]) and
+          ((action == replace_str) or (action == remove_str))
+        then
+          return
+        end
+        error('Unsupported rule.')
+      end
+    local apply_table
+    apply_table =
+      function(a, b, rule)
+        local keys = { }
+        do
+          for a_key in pairs(a) do
+            keys[a_key] = true
+          end
+          for b_key in pairs(b) do
+            keys[b_key] = true
+          end
+        end
+        for key in pairs(keys) do
+          local a_key = a[key]
+          local b_key = b[key]
+          if is_table(a_key) and is_table(b_key) then
+            apply_table(a_key, b_key, rule)
+          else
+            local has_a = not is_nil(a_key)
+            local has_b = not is_nil(b_key)
+            local action
+            if (rule[1] == has_a) and (rule[2] == has_b) then
+              action = rule[3]
+            end
+            if (action == replace_str) then
+              a[key] = b[key]
+            elseif (action == remove_str) then
+              a[key] = nil
+            end
+          end
+        end
+      end
+    return
+      function(a, b, rule)
+        assert_table(a)
+        assert_table(b)
+        assert_table(rule)
+        assert_rule(rule)
+        apply_table(a, b, rule)
+      end
+  end
+package.preload['workshop.table.attach_methods'] =
+  function(...)
+    return
+      function(me, methods)
+        setmetatable(me, { __index = methods })
+      end
+  end
+package.preload['workshop.table.clone'] =
+  function(...)
+    return
+      function(node)
+        local clone
+        do
+          local cloned = { }
+          clone =
+            function(node)
+              if (type(node) ~= 'table') then
+                return node
+              end
+              if cloned[node] then
+                return cloned[node]
+              end
+              local result = { }
+              cloned[node] = result
+              for key, value in pairs(node) do
+                result[clone(key)] = clone(value)
+              end
+              setmetatable(result, getmetatable(node))
+              return result
+            end
+        end
+        return clone(node)
+      end
+  end
+package.preload['workshop.table.get_key_vals'] =
+  function(...)
+    local add_to_list = request('!.concepts.list.add_item')
+    return
+      function(table)
+        assert_table(table)
+        local key_vals = { }
+        for key, value in pairs(table) do
+          add_to_list(key_vals, { key = key, value = value })
+        end
+        return key_vals
+      end
+  end
+package.preload['workshop.table.map_values'] =
+  function(...)
+    return
+      function(table)
+        assert_table(table)
+        local map = { }
+        for _, value in pairs(table) do
+          map[value] = true
+        end
+        return map
+      end
+  end
+package.preload['workshop.table.merge'] =
+  function(...)
+    local rule = { false, true, 'replace' }
+    local apply_table = request('apply_table')
+    return
+      function(result, additions)
+        apply_table(result, additions, rule)
+      end
+  end
+package.preload['workshop.table.new'] =
+  function(...)
+    local clone = request('clone')
+    local patch = request('patch')
+    return
+      function(base, overrides)
+        assert_table(base)
+        local result = clone(base)
+        if overrides then
+          patch(result, overrides)
+        end
+        return result
+      end
+  end
+package.preload['workshop.table.ordered_pass'] =
+  function(...)
+    local keys_comparator = request('ordered_pass.compare_keys')
+    local get_key_vals = request('get_key_vals')
+    local tbl_sort = table.sort
+    return
+      function(table, comparator)
+        assert_table(table)
+        comparator = comparator or keys_comparator
+        assert_function(comparator)
+        local key_vals = get_key_vals(table)
+        tbl_sort(key_vals, comparator)
+        local i = 0
+        local get_next =
+          function()
+            i = i + 1
+            local rec = key_vals[i]
+            if not rec then
+              return
+            end
+            return rec.key, rec.value
+          end
+        return get_next, table
+      end
+  end
+package.preload['workshop.table.patch'] =
+  function(...)
+    local rule = { true, true, 'replace' }
+    local apply_table = request('apply_table')
+    return
+      function(result, patch)
+        apply_table(result, patch, rule)
+      end
+  end
+package.preload['workshop.table.replace'] =
+  function(...)
+    return
+      function(origin, replacement)
+        for k in pairs(origin) do
+          origin[k] = nil
+        end
+        for k, v in pairs(replacement) do
+          origin[k] = v
+        end
+      end
+  end
+package.preload['workshop.table.ordered_pass.compare_keys'] =
+  function(...)
+    local compare_values = request('compare_values')
+    return
+      function(a, b)
+        return compare_values(a.key, b.key)
+      end
+  end
+package.preload['workshop.table.ordered_pass.compare_values'] =
+  function(...)
+    local type_rank = { ['string'] = 1, ['number'] = 2 }
+    local rank_other = 3
+    local is_comparable_type =
+      { ['string'] = true, ['number'] = true }
+    return
+      function(a, b)
+        local type_a = type(a)
+        local rank_a = type_rank[type_a] or rank_other
+        local type_b = type(b)
+        local rank_b = type_rank[type_b] or rank_other
+        if (rank_a ~= rank_b) then
+          return (rank_a < rank_b)
+        end
+        if
+          is_comparable_type[type_a] and is_comparable_type[type_b]
+        then
+          return (a < b)
+        end
+        return (tostring(a) < tostring(b))
+      end
+  end
+return require('reformat')
