@@ -9,6 +9,9 @@
 
 set -e -u
 
+src_dir=src/
+builder_dir=builder/
+
 add_shebang() {
   file=$1
   tool=$2
@@ -18,16 +21,32 @@ add_shebang() {
   mv $tmp $file
 }
 
-src_dir=src/
+get_modules() {
+  cd ../$src_dir
+  ../$builder_dir/get_modules
+  cd ../$builder_dir
+}
+
+combine() {
+  cd ../$src_dir/deploy
+  ../../$builder_dir/combine . reformat_graphviz ../$workfile
+  cd ..
+  rm -r -f ./deploy
+  cd ../$builder_dir
+}
+
 output_dir=deploy/
 output_name=reformat_graphviz
 
-workfile=../$output_dir/$output_name
+workfile=../${output_dir}${output_name}
 
-./get_modules
-./combine ../$src_dir reformat_graphviz $workfile
+get_modules
+combine
 ./reformat $workfile $workfile
 add_shebang $workfile lua
 chmod +x $workfile
+
+# Test run on sample
+../deploy/reformat_graphviz ../samples/input.dot ../samples/output.dot 68
 
 # 2026-12-02
