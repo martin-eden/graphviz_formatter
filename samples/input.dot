@@ -1,0 +1,5 @@
+sTrIcT diGraph somename
+{ # intentionally sloppy shit
+   nOde [ ] x -> { y:a:b } -- z /**nah**/ [attr_1 = val_attr_2; a2 = va2][a3=  va3 a4=va4];
+   subGraph subname { a } [as1= vas1] [as2 = vas2];
+}
