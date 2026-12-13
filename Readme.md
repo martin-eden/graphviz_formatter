@@ -9,7 +9,7 @@
       <table>
         <tr>
           <th>Updated</th>
-          <td>2026-12-11</td>
+          <td>2026-12-13</td>
         </tr>
         <tr>
           <th>Created</th>
@@ -21,7 +21,7 @@
         </tr>
         <tr>
           <th>Code size</th>
-          <td>&lt; 80 K</td>
+          <td>&lt; 90 K</td>
         </tr>
         <tr>
           <th>💾</th>
@@ -59,6 +59,7 @@
 
 * [`workshop`][workshop] -- My personal Lua framework
 * [Lua code formatter][lcf] -- Design base
+* [Lua callgraph generator][lua-callgraph] -- Graphviz format was used there
 * [My other projects][contents]
 
 [DeepWiki_Logo]: https://deepwiki.com/badge.svg
@@ -66,4 +67,5 @@
 
 [workshop]: https://github.com/martin-eden/workshop
 [lcf]: https://github.com/martin-eden/lua_code_formatter
+[lua-callgraph]: https://github.com/martin-eden/Lua-Callgraph
 [contents]: https://github.com/martin-eden/contents
