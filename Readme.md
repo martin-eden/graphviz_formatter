@@ -55,5 +55,15 @@
   </tr>
 </table>
 
+### See also
+
+* [`workshop`][workshop] -- My personal Lua framework
+* [Lua code formatter][lcf] -- Design base
+* [My other projects][contents]
+
 [DeepWiki_Logo]: https://deepwiki.com/badge.svg
 [DeepWiki_Repo]: https://deepwiki.com/martin-eden/graphviz_formatter
+
+[workshop]: https://github.com/martin-eden/workshop
+[lcf]: https://github.com/martin-eden/lua_code_formatter
+[contents]: https://github.com/martin-eden/contents
