@@ -158,15 +158,10 @@ package.preload['workshop.base'] =
 package.preload['workshop.concepts.format_tree'] =
   function(...)
     local margin
-    local try =
-      function(render_fn, item, printer)
-        local trial = printer:seed()
-        render_fn(item, trial)
-        if (trial:get_width() > margin) then
-          return
-        end
-        printer:graft(trial)
-        return true
+    local no_options
+    local fits =
+      function(printer)
+        return no_options or (printer:get_width() <= margin)
       end
     local render_string =
       function(str, printer)
@@ -177,6 +172,10 @@ package.preload['workshop.concepts.format_tree'] =
           printer:add_to_curline(' ')
         end
         printer:add_to_curline(str)
+        if not fits(printer) then
+          return
+        end
+        return true
       end
     local render_ghost_oneline
     local render_shell_oneline
@@ -184,9 +183,9 @@ package.preload['workshop.concepts.format_tree'] =
       render_ghost_oneline =
         function(item, printer)
           if is_string(item) then
-            render_string(item, printer)
+            return render_string(item, printer)
           elseif is_table(item) then
-            render_shell_oneline(item, printer)
+            return render_shell_oneline(item, printer)
           end
         end
       render_shell_oneline =
@@ -202,7 +201,9 @@ package.preload['workshop.concepts.format_tree'] =
             glue_sep = separator and separator.glue
           end
           if has_bounds then
-            render_string(prefix, printer)
+            if not render_string(prefix, printer) then
+              return
+            end
           end
           for idx, item in ipairs(list) do
             if (idx > 1) and sep_str then
@@ -210,33 +211,62 @@ package.preload['workshop.concepts.format_tree'] =
                 printer:add_to_textline(' ')
               end
               printer:add_to_textline(sep_str)
+              if not fits(printer) then
+                return
+              end
             end
-            render_ghost_oneline(item, printer)
+            if not render_ghost_oneline(item, printer) then
+              return
+            end
           end
           if has_bounds then
-            render_string(postfix, printer)
+            if not render_string(postfix, printer) then
+              return
+            end
           end
+          return true
         end
     end
+    local try =
+      function(render_fn, item, printer)
+        local trial = printer:seed()
+        if not render_fn(item, trial) then
+          return
+        end
+        if not fits(trial) then
+          return
+        end
+        printer:graft(trial)
+        return true
+      end
     local render_ghost_variative
     local render_shell_variative
     do
       render_ghost_variative =
         function(item, printer)
           if is_string(item) then
-            if not try(render_ghost_oneline, item, printer) then
+            if
+              no_options or not try(render_ghost_oneline, item, printer)
+            then
               printer:request_clean_line()
               render_ghost_oneline(item, printer)
             end
           elseif is_table(item) then
-            if not try(render_shell_oneline, item, printer) then
+            if
+              no_options or not try(render_shell_oneline, item, printer)
+            then
               printer:request_clean_line()
-              if not try(render_shell_oneline, item, printer) then
-                render_shell_variative(item, printer)
+              if
+                no_options or
+                not try(render_shell_oneline, item, printer)
+              then
+                local ok = render_shell_variative(item, printer)
                 printer:request_clean_line()
+                return ok
               end
             end
           end
+          return true
         end
       render_shell_variative =
         function(list, printer)
@@ -255,9 +285,13 @@ package.preload['workshop.concepts.format_tree'] =
               sep_may_hang = separator.may_hang and has_bounds
             end
           end
+          local indented = false
+          local completed = (#list == 0)
           if has_bounds then
             printer:request_clean_line()
-            render_string(prefix, printer)
+            if not render_string(prefix, printer) then
+              return
+            end
             printer:inc_indent()
           end
           printer:request_clean_line()
@@ -267,26 +301,38 @@ package.preload['workshop.concepts.format_tree'] =
             end
             if (idx == 2) and not has_bounds then
               printer:inc_indent()
+              indented = true
             end
-            render_ghost_variative(item, printer)
+            if not render_ghost_variative(item, printer) then
+              break
+            end
             if sep_str then
               if (idx < #list) or sep_may_hang then
                 if not glue_sep then
                   printer:add_to_textline(' ')
                 end
                 printer:add_to_textline(sep_str)
+                if not fits(printer) then
+                  break
+                end
               end
             end
+            if (idx == #list) then
+              completed = true
+            end
           end
-          if not has_bounds and (#list > 1) then
+          if indented then
             printer:dec_indent()
           end
           if has_bounds then
             printer:dec_indent()
             printer:request_clean_line()
-            render_string(postfix, printer)
+            if not render_string(postfix, printer) then
+              return
+            end
             printer:request_clean_line()
           end
+          return completed and fits(printer)
         end
     end
     local default_margin = 64
@@ -295,7 +341,11 @@ package.preload['workshop.concepts.format_tree'] =
       function(tree, options)
         margin = options and options.margin or default_margin
         local printer = text_block.create('  ')
-        render_ghost_variative(tree, printer)
+        no_options = false
+        if not try(render_ghost_variative, tree, printer) then
+          no_options = true
+          render_ghost_variative(tree, printer)
+        end
         printer:request_clean_line()
         return printer:get_text()
       end
