@@ -4,7 +4,7 @@
 
 #
 # Author: Martin Eden
-# Last mod.: 2026-12-02
+# Last mod.: 2026-12-14
 #
 
 set -e -u
@@ -31,7 +31,7 @@ combine() {
   cd ../$src_dir/deploy
   ../../$builder_dir/combine . reformat_graphviz ../$workfile
   cd ..
-  rm -r -f ./deploy
+  # rm -r -f ./deploy
   cd ../$builder_dir
 }
 
