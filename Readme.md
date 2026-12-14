@@ -55,6 +55,15 @@
   </tr>
 </table>
 
+### Shipment
+
+Repository contains
+
+  * Compiled code in [`deploy/`](deploy/)
+  * Sample input/output in [`samples/`](samples/)
+  * Complete source code in [`src/deploy/`](src/deploy/)
+  * Rebuild script and tools in [`builder/`](builder/)
+
 ### See also
 
 * [`workshop`][workshop] -- My personal Lua framework
